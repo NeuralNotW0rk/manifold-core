@@ -1,0 +1,13 @@
+{
+  "name": "manifold-core",
+  "version-string": "0.1.0",
+  "builtin-baseline": "095a29ce59608465032c3747307dd0009b3e089c",
+  "dependencies": [
+    {
+      "name": "sdl3",
+      "features": ["vulkan"]
+    },
+    "shader-slang",
+    "volk"
+  ]
+}

@@ -1,0 +1,63 @@
+# Manifold Core
+
+An engine-agnostic core for a procedural exploration game, on its own C++
+stack. The game lives in Manifold; thin hosts render it, collide with it, and play it.
+
+## Layout
+
+```
+manifold/             Manifold: no engine, window or GPU dependencies
+  include/            manifold.h, the C ABI every host uses
+  shared/             SDE source compiled as both C++ and Slang
+  src/                C++ implementation behind the ABI
+  tests/              ABI tests (CTest), plus a check that the header is valid C
+shaders/              Slang shaders, compiled to SPIR-V at build time
+hosts/native/         SDL3 + Vulkan 1.3 runtime (volk loader, dynamic rendering)
+```
+
+Later hosts (`hosts/godot`, `hosts/unreal`, `hosts/dotnet`) wrap the same Manifold
+library. Build with `-DMANIFOLD_SHARED=ON` to get a DLL they can load.
+
+## Rules for Manifold
+
+- Hosts reach Manifold only through `manifold.h`: C types and POD structs,
+  no C++ or exceptions across the boundary.
+- Manifold produces data (distances, meshes, textures, carve lists, audio
+  buffers). Hosts decide how to render, collide with, or play it.
+- Terrain math goes in `manifold/shared/` so CPU queries and GPU rendering stay
+  identical. Keep to the subset described at the top of `sde_terrain.h`.
+- Draw abstraction lines at data, not behaviour: no `IRenderer`-style interfaces.
+
+## Building (Windows)
+
+Needs Visual Studio 2022, CMake 3.25+, and vcpkg with `VCPKG_ROOT` set.
+vcpkg supplies SDL3, volk and the Slang compiler on first configure; the Vulkan
+SDK is optional (install it for validation layers in Debug builds).
+
+```sh
+cmake --preset windows
+cmake --build --preset debug
+ctest --preset debug
+build/bin/Debug/manifold_native.exe
+```
+
+`build/manifold_core.sln` opens in Visual Studio with `manifold_native` as the
+startup project. In VS Code, the CMake Tools extension picks up the presets.
+
+## Controls
+
+| Input | Action |
+| --- | --- |
+| Hold right mouse | Look around |
+| W A S D | Move |
+| Space / Left Ctrl | Up / down |
+| Left Shift | Move faster |
+| R | Next terrain seed |
+| Esc | Quit |
+
+## Roadmap
+
+1. Raymarcher visual spike (this skeleton)
+2. Carves on the GPU (upload `mf_carve_data` as a storage buffer), primitive proxies
+3. Physics bubble: Surface Nets over `mf_sde_eval_batch`, Jolt mesh shapes, job thread
+4. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

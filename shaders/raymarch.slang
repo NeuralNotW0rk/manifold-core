@@ -1,0 +1,121 @@
+// Fullscreen SDE raymarcher (Phase 1 visual spike).
+// The terrain comes from manifold/shared/sde_terrain.h, the same source Manifold
+// compiles for CPU queries, so what you see is what physics sees.
+
+#define SDE_FN
+#include "sde_terrain.h"
+
+// Must match FrameConstants in hosts/native/src/frame_constants.h.
+struct FrameConstants
+{
+    float3 cameraPos;     float time;
+    float3 cameraForward; float tanHalfFov;
+    float3 cameraRight;   float aspect;
+    float3 cameraUp;      uint maxSteps;
+    SdeTerrain terrain;
+};
+
+[[vk::push_constant]]
+ConstantBuffer<FrameConstants> pc;
+
+static const float kFar = 6000.0f;
+static const float3 kSunDir = float3(0.725f, 0.544f, 0.423f);
+
+struct VSOut
+{
+    float4 position : SV_Position;
+    float2 uv : TEXCOORD0;
+};
+
+// One triangle that covers the screen; no vertex buffer needed.
+[shader("vertex")]
+VSOut vsMain(uint vertexId : SV_VertexID)
+{
+    float2 uv = float2(float((vertexId << 1) & 2), float(vertexId & 2));
+    VSOut o;
+    o.position = float4(uv * 2.0f - 1.0f, 0.0f, 1.0f);
+    o.uv = uv;
+    return o;
+}
+
+float map(float3 p)
+{
+    return sdeTerrain(pc.terrain, p);
+}
+
+float3 calcNormal(float3 p, float t)
+{
+    float e = 0.001f * t + 0.01f; // widen with distance to stop far normals shimmering
+    float2 k = float2(1.0f, -1.0f);
+    return normalize(k.xyy * map(p + k.xyy * e) + k.yyx * map(p + k.yyx * e)
+                   + k.yxy * map(p + k.yxy * e) + k.xxx * map(p + k.xxx * e));
+}
+
+float softShadow(float3 ro, float3 rd)
+{
+    float res = 1.0f;
+    float t = 0.5f;
+    for (int i = 0; i < 64 && t < 800.0f; i++)
+    {
+        float h = map(ro + rd * t);
+        if (h < 0.001f)
+            return 0.0f;
+        res = min(res, 10.0f * h / t);
+        t += clamp(h, 0.5f, 40.0f);
+    }
+    return saturate(res);
+}
+
+float3 skyColor(float3 rd)
+{
+    float3 col = lerp(float3(0.75f, 0.82f, 0.9f), float3(0.22f, 0.4f, 0.75f), saturate(rd.y * 1.5f));
+    float sun = saturate(dot(rd, kSunDir));
+    col += float3(1.0f, 0.85f, 0.6f) * (pow(sun, 600.0f) * 8.0f + pow(sun, 8.0f) * 0.25f);
+    return col;
+}
+
+float3 shade(float3 p, float3 rd, float t)
+{
+    float3 n = calcNormal(p, t);
+    float heightN = saturate((p.y - pc.terrain.baseHeight) / max(pc.terrain.amplitude, 1.0f));
+
+    float3 grass = float3(0.18f, 0.3f, 0.1f);
+    float3 rock = float3(0.35f, 0.3f, 0.26f);
+    float3 snow = float3(0.9f, 0.92f, 0.95f);
+    float3 albedo = lerp(rock, grass, smoothstep(0.7f, 0.85f, n.y));
+    albedo = lerp(albedo, snow, smoothstep(0.55f, 0.7f, heightN) * smoothstep(0.6f, 0.8f, n.y));
+
+    float diffuse = saturate(dot(n, kSunDir)) * softShadow(p + n * 0.05f, kSunDir);
+    float skyLight = saturate(0.5f + 0.5f * n.y);
+    float3 col = albedo * (float3(1.0f, 0.9f, 0.75f) * 2.5f * diffuse
+                         + float3(0.35f, 0.45f, 0.6f) * 0.6f * skyLight);
+
+    float fog = 1.0f - exp(-t * 0.0006f);
+    return lerp(col, skyColor(rd), fog);
+}
+
+[shader("fragment")]
+float4 fsMain(VSOut input) : SV_Target
+{
+    float2 ndc = float2(input.uv.x * 2.0f - 1.0f, 1.0f - input.uv.y * 2.0f);
+    float3 rd = normalize(pc.cameraForward
+                        + pc.cameraRight * (ndc.x * pc.aspect * pc.tanHalfFov)
+                        + pc.cameraUp * (ndc.y * pc.tanHalfFov));
+    float3 ro = pc.cameraPos;
+
+    float t = 0.0f;
+    for (uint i = 0; i < pc.maxSteps; i++)
+    {
+        float d = map(ro + rd * t);
+        if (d < 0.0004f * t + 0.001f || t > kFar)
+            break;
+        t += d;
+    }
+
+    // Rays that run out of steps are grazing a ridge; treating them as hits
+    // avoids sky-coloured cracks along silhouettes.
+    bool hit = t <= kFar;
+    float3 col = hit ? shade(ro + rd * t, rd, t) : skyColor(rd);
+    col = col / (1.0f + col); // Reinhard; the sRGB swapchain applies gamma
+    return float4(col, 1.0f);
+}

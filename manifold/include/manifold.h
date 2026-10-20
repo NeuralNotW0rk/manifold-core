@@ -1,0 +1,87 @@
+/* manifold.h: the C ABI for Manifold, an engine-agnostic game core.
+ *
+ * Every host (native runtime, Godot GDExtension, UE5 plugin, .NET P/Invoke)
+ * talks to Manifold only through this header. Rules for changing it:
+ *   - plain C types and POD structs only; no C++ or STL across the boundary
+ *   - append fields and functions, never reorder; bump MF_API_VERSION on any break
+ *   - Manifold owns memory it hands out; hosts never free its pointers themselves
+ */
+#ifndef MANIFOLD_H
+#define MANIFOLD_H
+
+#include <stdint.h>
+
+#if defined(MF_STATIC)
+#  define MF_API
+#elif defined(_WIN32)
+#  if defined(MF_BUILDING)
+#    define MF_API __declspec(dllexport)
+#  else
+#    define MF_API __declspec(dllimport)
+#  endif
+#else
+#  define MF_API __attribute__((visibility("default")))
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define MF_API_VERSION 1u
+
+typedef struct mf_context mf_context;
+
+typedef enum mf_result {
+    MF_OK = 0,
+    MF_ERROR_INVALID_ARGUMENT = 1,
+    MF_ERROR_OUT_OF_MEMORY = 2
+} mf_result;
+
+/* Mirrors SdeTerrain in manifold/shared/sde_terrain.h, which the GPU uses too. */
+typedef struct mf_terrain_params {
+    uint32_t seed;
+    float base_height; /* world-space height of the lowest valleys, metres */
+    float amplitude;   /* peak height above base_height, metres */
+    float frequency;   /* features per metre in the first octave */
+    uint32_t octaves;  /* 1..16 */
+} mf_terrain_params;
+
+/* A sphere subtracted from the terrain (runtime CSG carve). */
+typedef struct mf_carve {
+    float center[3];
+    float radius;
+} mf_carve;
+
+MF_API uint32_t mf_api_version(void);
+MF_API void mf_default_terrain_params(mf_terrain_params* out_params);
+
+/* params may be NULL to use the defaults. */
+MF_API mf_result mf_create(const mf_terrain_params* params, mf_context** out_ctx);
+MF_API void mf_destroy(mf_context* ctx);
+
+MF_API mf_result mf_get_terrain_params(const mf_context* ctx, mf_terrain_params* out_params);
+MF_API mf_result mf_set_terrain_params(mf_context* ctx, const mf_terrain_params* params);
+
+/* Terrain surface height at (x, z), ignoring carves. */
+MF_API float mf_terrain_height(const mf_context* ctx, float x, float z);
+
+/* Signed distance estimate including carves: negative inside solid ground.
+ * A conservative bound, not an exact distance; safe to step along. */
+MF_API float mf_sde_eval(const mf_context* ctx, float x, float y, float z);
+
+/* Batch form for physics meshing: positions_xyz holds count packed xyz triples. */
+MF_API mf_result mf_sde_eval_batch(const mf_context* ctx, const float* positions_xyz,
+                                   uint32_t count, float* out_distances);
+
+MF_API mf_result mf_carve_add(mf_context* ctx, const mf_carve* carve);
+MF_API void mf_carve_clear(mf_context* ctx);
+MF_API uint32_t mf_carve_count(const mf_context* ctx);
+/* Tightly packed array of mf_carve_count() carves, ready to upload to a GPU
+ * buffer. Valid until the next mf_carve_add or mf_carve_clear. */
+MF_API const mf_carve* mf_carve_data(const mf_context* ctx);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* MANIFOLD_H */
