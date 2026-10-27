@@ -1,10 +1,11 @@
 // Shared SDE source. Manifold compiles it as C++ (through src/sde/sde_cpu.h)
 // and the shaders compile it as Slang, so the GPU draws exactly the surface the
-// CPU collides with.
+// CPU collides with. Slang can also emit HLSL, GLSL, WGSL and Metal from it for
+// other engines' hosts; the shared_shader_* tests check that it still does.
 //
-// Stay inside the subset both languages accept:
-//   - types: float, int, uint, float3, structs of those, and pointers to
-//     shared structs (buffer device addresses on the GPU)
+// Stay inside the subset all of those accept:
+//   - types: float, int, uint, float3, and structs of those; no pointers or
+//     buffers (sde_carve_grid.h shows how hosts supply buffer reads)
 //   - no swizzles; write float3(a, b, c) instead
 //   - `f` suffix on every float literal
 //   - declare functions SDE_FN; use only intrinsics sde_cpu.h provides
@@ -153,17 +154,6 @@ struct SdeCarveCell
     uint count;
 };
 
-// Mirrors the data mf_get_carve_grid returns. On the GPU the pointers are
-// buffer device addresses.
-struct SdeCarveGrid
-{
-    SdeCarveCell* cells; // cellMask + 1 entries
-    SdeCarve* carves;    // globalCount global carves, then every cell's list
-    uint cellMask;
-    uint globalCount;
-    uint listedCount; // carves in cell lists, duplicates included
-};
-
 SDE_FN int sdeCarveCellCoord(float x)
 {
     return int(floor(x * (1.0f / kSdeCarveCellSize)));
@@ -172,31 +162,4 @@ SDE_FN int sdeCarveCellCoord(float x)
 SDE_FN uint sdeCarveSlot(int ix, int iy, int iz, uint cellMask)
 {
     return sdeHash(uint(ix) * 0x9e3779b1u ^ uint(iy) * 0x85ebca77u ^ uint(iz) * 0xc2b2ae3du) & cellMask;
-}
-
-// The carved field: d with every carve that can reach p subtracted.
-SDE_FN float sdeApplyCarveGrid(float d, float3 p, SdeCarveGrid grid)
-{
-    for (uint i = 0u; i < grid.globalCount; i++)
-        d = sdeApplyCarve(d, p, grid.carves[i]);
-    if (grid.listedCount == 0u)
-        return d;
-
-    int ix = sdeCarveCellCoord(p.x);
-    int iy = sdeCarveCellCoord(p.y);
-    int iz = sdeCarveCellCoord(p.z);
-    SdeCarveCell cell = grid.cells[sdeCarveSlot(ix, iy, iz, grid.cellMask)];
-    for (uint j = 0u; j < cell.count; j++)
-        d = sdeApplyCarve(d, p, grid.carves[cell.offset + j]);
-
-    // In air, unlisted carves can't matter: p is outside their spheres. In rock,
-    // an unlisted carve's wall may be nearer than the terrain says. Its padded
-    // sphere misses this cell, so that wall is at least the margin plus p's
-    // distance to the cell faces away; capping depth there keeps d conservative.
-    float lx = p.x - float(ix) * kSdeCarveCellSize;
-    float ly = p.y - float(iy) * kSdeCarveCellSize;
-    float lz = p.z - float(iz) * kSdeCarveCellSize;
-    float toFace = min(min(min(lx, kSdeCarveCellSize - lx), min(ly, kSdeCarveCellSize - ly)),
-                       min(lz, kSdeCarveCellSize - lz));
-    return max(d, -(kSdeCarveMargin + toFace));
 }

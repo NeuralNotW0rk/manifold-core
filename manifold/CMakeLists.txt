@@ -9,6 +9,7 @@ endif()
 
 add_library(manifold ${lib_type}
   include/manifold.h
+  shared/sde_carve_grid.h
   shared/sde_terrain.h
   src/manifold.cpp
   src/sde/sde_cpu.h

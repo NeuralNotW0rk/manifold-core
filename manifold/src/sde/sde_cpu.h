@@ -36,6 +36,19 @@ inline float length(float3 v) { return std::sqrt(dot(v, v)); }
 
 #define SDE_FN inline
 #include "sde_terrain.h"
+
+// On the CPU the carve grid is plain arrays (see sde_carve_grid.h).
+struct SdeCarveGrid {
+    const SdeCarveCell* cells;
+    const SdeCarve* carves;
+    uint cellMask;
+    uint globalCount;
+    uint listedCount;
+};
+inline SdeCarveCell sdeLoadCarveCell(const SdeCarveGrid& grid, uint slot) { return grid.cells[slot]; }
+inline SdeCarve sdeLoadCarve(const SdeCarveGrid& grid, uint index) { return grid.carves[index]; }
+
+#include "sde_carve_grid.h"
 #undef SDE_FN
 
 } // namespace manifold::sde

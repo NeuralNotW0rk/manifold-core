@@ -5,6 +5,21 @@
 #define SDE_FN
 #include "sde_terrain.h"
 
+// This host passes the carve grid as Vulkan buffer device addresses; other
+// hosts bind it their own way (see sde_carve_grid.h).
+struct SdeCarveGrid
+{
+    SdeCarveCell* cells;
+    SdeCarve* carves;
+    uint cellMask;
+    uint globalCount;
+    uint listedCount;
+};
+SdeCarveCell sdeLoadCarveCell(SdeCarveGrid grid, uint slot) { return grid.cells[slot]; }
+SdeCarve sdeLoadCarve(SdeCarveGrid grid, uint index) { return grid.carves[index]; }
+
+#include "sde_carve_grid.h"
+
 // Must match FrameConstants in hosts/native/src/frame_constants.h.
 struct FrameConstants
 {

@@ -25,10 +25,7 @@ struct CarveGrid {
 
     manifold::sde::SdeCarveGrid view() const
     {
-        // The shared code takes non-const pointers because Slang has no const
-        // pointers; it only reads through them.
-        return {const_cast<SdeCarveCell*>(cells.data()), const_cast<SdeCarve*>(carves.data()),
-                static_cast<uint32_t>(cells.size() - 1), globalCount,
+        return {cells.data(), carves.data(), static_cast<uint32_t>(cells.size() - 1), globalCount,
                 static_cast<uint32_t>(carves.size()) - globalCount};
     }
 };
