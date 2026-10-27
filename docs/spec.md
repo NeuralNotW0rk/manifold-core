@@ -21,6 +21,10 @@
 > 3D shapes instead, such as small planets around 10 km across, so read "per-chunk
 > AABBs" as surface cells from an octree over the SDE, and read "up" as radial.
 > Manifold's current terrain is Y-up; the spec's maths uses Z-up.
+>
+> "Voxel-free" below is a starting preference, not a rule. Where storing the
+> field in voxels or bricks would beat evaluating it analytically, such as
+> heavily dug regions, it's worth considering.
 
 ---
 
