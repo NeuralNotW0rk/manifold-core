@@ -77,8 +77,13 @@ cmake --build --preset godot-debug
 ctest --preset godot-debug
 ```
 
-The build copies the extension into `hosts/godot/project/bin/`; open
-`hosts/godot/project` in the Godot editor.
+The build copies the extension into `hosts/godot/project/bin/` and the shared
+SDE headers into `hosts/godot/project/shared/`; open `hosts/godot/project` in
+the Godot editor and press Play. `terrain.gdshader` raymarches the planet using
+the shared headers as-is and writes depth, so Godot lights it. Around the
+player, a Surface Nets mesh gives Jolt something to collide with and casts
+shadows. Click to capture the mouse, WASD to walk, Space to jump, left click to
+carve, Esc to release the mouse.
 
 ## Controls
 
@@ -105,5 +110,6 @@ for an engine-agnostic core, with an engine spike added before ML.
    Raymarching inside the cells as proxies was slower than the fullscreen pass for
    this planet (see the `experiment/cell-proxies` branch); revisit for fractals.
 3. Physics bubble: Surface Nets mesher (`mf_mesh_region`) ✓; Jolt mesh shapes, job thread
-4. Engine spike: a minimal Godot host using the DLL, the mesher and a raymarch shader
+4. Engine spike: Godot host with mesh collision (Jolt) ✓ and the planet raymarched
+   from the shared headers ✓; remeshing off the main thread
 5. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

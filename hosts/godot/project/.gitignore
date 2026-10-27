@@ -1,3 +1,4 @@
-# Godot's import cache and the extension the build copies in.
+# Godot's import cache, plus the extension and shared shader includes the build copies in.
 .godot/
 bin/
+shared/

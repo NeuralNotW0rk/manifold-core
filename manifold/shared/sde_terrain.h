@@ -2,18 +2,27 @@
 // and the shaders compile it as Slang, so the GPU draws exactly the surface the
 // CPU collides with. Slang can also emit HLSL, GLSL, WGSL and Metal from it for
 // other engines' hosts; the shared_shader_* tests check that it still does.
+// Godot's shading language includes it directly (hosts/godot/project/terrain.gdshader).
 //
 // Stay inside the subset all of those accept:
 //   - types: float, int, uint, float3, and structs of those; no pointers or
 //     buffers (sde_carve_grid.h shows how hosts supply buffer reads)
 //   - no swizzles; write float3(a, b, c) instead
 //   - `f` suffix on every float literal
-//   - declare functions SDE_FN; use only intrinsics sde_cpu.h provides
-#pragma once
+//   - declare functions SDE_FN and constants SDE_CONST; use only intrinsics
+//     sde_cpu.h provides
+//   - include guards, not #pragma once
+#ifndef SDE_TERRAIN_H
+#define SDE_TERRAIN_H
+
+// Languages without `static` (Godot's) define this as plain `const`.
+#ifndef SDE_CONST
+#define SDE_CONST static const
+#endif
 
 // Displaced surfaces aren't true distance fields; scaling by a Lipschitz bound
 // keeps raymarchers from stepping through steep slopes. Lower it if you see holes.
-static const float kSdeStepScale = 0.35f;
+SDE_CONST float kSdeStepScale = 0.35f;
 
 // A sphere displaced outward by fractal noise. Field order mirrors
 // mf_planet_params in manifold.h.
@@ -30,11 +39,11 @@ struct SdePlanet
 // Integer hash so CPU and GPU agree bit for bit (sin-based hashes don't).
 SDE_FN uint sdeHash(uint x)
 {
-    x ^= x >> 16;
+    x ^= x >> 16u;
     x *= 0x7feb352du;
-    x ^= x >> 15;
+    x ^= x >> 15u;
     x *= 0x846ca68bu;
-    x ^= x >> 16;
+    x ^= x >> 16u;
     return x;
 }
 
@@ -144,8 +153,8 @@ SDE_FN float sdeApplyCarve(float d, float3 p, SdeCarve c)
 // Carves too big to list cell by cell are "global" and always tested.
 // The cell size is a power of two so p / size is exact and CPU and GPU agree
 // on every cell.
-static const float kSdeCarveCellSize = 16.0f;
-static const float kSdeCarveMargin = 1.0f;
+SDE_CONST float kSdeCarveCellSize = 16.0f;
+SDE_CONST float kSdeCarveMargin = 1.0f;
 
 // Mirrors mf_carve_cell in manifold.h.
 struct SdeCarveCell
@@ -163,3 +172,5 @@ SDE_FN uint sdeCarveSlot(int ix, int iy, int iz, uint cellMask)
 {
     return sdeHash(uint(ix) * 0x9e3779b1u ^ uint(iy) * 0x85ebca77u ^ uint(iz) * 0xc2b2ae3du) & cellMask;
 }
+
+#endif // SDE_TERRAIN_H

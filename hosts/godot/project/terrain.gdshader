@@ -1,0 +1,124 @@
+// Raymarches Manifold's planet on a fullscreen quad, writing depth, normal and
+// albedo so Godot lights, fogs and shadows it like any other surface.
+//
+// The SDE comes from manifold/shared, included as-is: the build copies the
+// headers into shared/ as .gdshaderinc. Godot's language spells a few things
+// differently, which the defines below bridge. ManifoldWorld sets the uniforms.
+shader_type spatial;
+render_mode cull_disabled;
+
+#define SDE_FN
+#define SDE_CONST const
+#define float3 vec3
+#define lerp mix
+#include "res://shared/sde_terrain.gdshaderinc"
+
+uniform vec3 planet_center;
+uniform float planet_radius;
+uniform float planet_amplitude;
+uniform float planet_frequency;
+uniform int planet_octaves;
+uniform int planet_seed;
+
+// The carve grid (mf_get_carve_grid) as float textures: cells hold
+// (offset, count), carves hold (center, radius), laid out row by row.
+uniform sampler2D carve_cells : filter_nearest, repeat_disable;
+uniform sampler2D carves : filter_nearest, repeat_disable;
+uniform int carve_cells_width = 1;
+uniform int carves_width = 1;
+uniform int carve_cell_mask;
+uniform int carve_global_count;
+uniform int carve_listed_count;
+
+uniform int max_steps = 256;
+uniform float max_distance = 20000.0;
+
+struct SdeCarveGrid
+{
+    uint cellMask;
+    uint globalCount;
+    uint listedCount;
+};
+
+ivec2 texel(uint index, int width)
+{
+    return ivec2(int(index) % width, int(index) / width);
+}
+
+SdeCarveCell sdeLoadCarveCell(SdeCarveGrid grid, uint slot)
+{
+    vec2 v = texelFetch(carve_cells, texel(slot, carve_cells_width), 0).xy;
+    return SdeCarveCell(uint(v.x), uint(v.y));
+}
+
+SdeCarve sdeLoadCarve(SdeCarveGrid grid, uint index)
+{
+    vec4 v = texelFetch(carves, texel(index, carves_width), 0);
+    return SdeCarve(v.xyz, v.w);
+}
+
+#include "res://shared/sde_carve_grid.gdshaderinc"
+
+float map(vec3 p)
+{
+    SdePlanet planet = SdePlanet(planet_center, planet_radius, planet_amplitude, planet_frequency,
+                                 uint(planet_octaves), uint(planet_seed));
+    SdeCarveGrid grid = SdeCarveGrid(uint(carve_cell_mask), uint(carve_global_count), uint(carve_listed_count));
+    return sdeApplyCarveGrid(sdePlanet(planet, p), p, grid);
+}
+
+vec3 sde_normal(vec3 p, float e)
+{
+    vec2 k = vec2(1.0, -1.0);
+    return normalize(k.xyy * map(p + k.xyy * e) + k.yyx * map(p + k.yyx * e)
+                   + k.yxy * map(p + k.yxy * e) + k.xxx * map(p + k.xxx * e));
+}
+
+void vertex()
+{
+    // The 2x2 quad covers the screen whatever the camera does.
+    POSITION = vec4(VERTEX.xy, 1.0, 1.0);
+}
+
+void fragment()
+{
+    vec3 ro = CAMERA_POSITION_WORLD;
+    vec4 view = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, 1.0, 1.0);
+    vec3 rd = normalize((INV_VIEW_MATRIX * vec4(normalize(view.xyz / view.w), 0.0)).xyz);
+
+    float t = 0.0;
+    bool hit = false;
+    for (int i = 0; i < max_steps && t < max_distance; i++) {
+        float d = map(ro + rd * t);
+        if (d < sdeHitThreshold(t)) {
+            hit = true;
+            break;
+        }
+        t += d;
+    }
+    // Rays that run out of steps are grazing a ridge; count them as hits like
+    // the native host does, to avoid sky-coloured cracks along silhouettes.
+    if (!hit && t >= max_distance)
+        discard;
+
+    vec3 p = ro + rd * t;
+    vec3 n = sde_normal(p, 0.001 * t + 0.01);
+    vec3 up = normalize(p - planet_center);
+    float flatness = dot(n, up);
+    float height = clamp((length(p - planet_center) - planet_radius) / max(planet_amplitude, 1.0), 0.0, 1.0);
+    vec3 grass = vec3(0.18, 0.3, 0.1);
+    vec3 rock = vec3(0.35, 0.3, 0.26);
+    vec3 snow = vec3(0.9, 0.92, 0.95);
+    vec3 albedo = mix(rock, grass, smoothstep(0.7, 0.85, flatness));
+    albedo = mix(albedo, snow, smoothstep(0.55, 0.7, height) * smoothstep(0.6, 0.8, flatness));
+
+    ALBEDO = albedo;
+    ROUGHNESS = 0.9;
+    NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
+    // Godot lights (and shadows) a fragment at VERTEX, which here is the quad
+    // in front of the camera; LIGHT_VERTEX moves that to the raymarched hit.
+    vec4 view_hit = VIEW_MATRIX * vec4(p, 1.0);
+    LIGHT_VERTEX = view_hit.xyz;
+    vec4 clip = PROJECTION_MATRIX * view_hit;
+    DEPTH = clip.z / clip.w;
+}

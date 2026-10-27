@@ -11,7 +11,8 @@
 // with the data from mf_get_carve_grid. SdeCarveGrid may hold whatever handles
 // the loaders need; listedCount counts the carves in cell lists, duplicates
 // included.
-#pragma once
+#ifndef SDE_CARVE_GRID_H
+#define SDE_CARVE_GRID_H
 
 // The carved field: d with every carve that can reach p subtracted.
 SDE_FN float sdeApplyCarveGrid(float d, float3 p, SdeCarveGrid grid)
@@ -39,3 +40,5 @@ SDE_FN float sdeApplyCarveGrid(float d, float3 p, SdeCarveGrid grid)
                        min(lz, kSdeCarveCellSize - lz));
     return max(d, -(kSdeCarveMargin + toFace));
 }
+
+#endif // SDE_CARVE_GRID_H

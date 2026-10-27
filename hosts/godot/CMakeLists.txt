@@ -46,21 +46,38 @@ add_custom_command(TARGET manifold_godot POST_BUILD
   VERBATIM
 )
 
-# With GODOT pointing at Godot's console executable, check that the extension
-# loads and talks to Manifold by running the project headless.
-if(MANIFOLD_BUILD_TESTS AND DEFINED ENV{GODOT})
+# terrain.gdshader includes Manifold's shared SDE source as-is; Godot only
+# includes .gdshaderinc files from inside the project, so copy them in.
+set(godot_shared_dir ${MANIFOLD_GODOT_PROJECT_DIR}/shared)
+add_custom_target(manifold_godot_shared_shaders ALL
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${godot_shared_dir}
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MANIFOLD_SHARED_DIR}/sde_terrain.h ${godot_shared_dir}/sde_terrain.gdshaderinc
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MANIFOLD_SHARED_DIR}/sde_carve_grid.h ${godot_shared_dir}/sde_carve_grid.gdshaderinc
+  VERBATIM
+)
+add_dependencies(manifold_godot manifold_godot_shared_shaders)
+
+# With Godot's console executable known (from the GODOT environment variable
+# on first configure, then remembered in the cache so a later reconfigure from
+# a shell without GODOT keeps the tests), check that the extension loads and
+# talks to Manifold by running the project headless.
+set(MANIFOLD_GODOT_EXECUTABLE "$ENV{GODOT}" CACHE FILEPATH "Godot console executable for the Godot host tests")
+if(NOT MANIFOLD_GODOT_EXECUTABLE AND DEFINED ENV{GODOT})
+  set(MANIFOLD_GODOT_EXECUTABLE "$ENV{GODOT}" CACHE FILEPATH "Godot console executable for the Godot host tests" FORCE)
+endif()
+if(MANIFOLD_BUILD_TESTS AND MANIFOLD_GODOT_EXECUTABLE)
   add_test(NAME godot_seed_extension_list COMMAND ${seed_extension_list})
   set_tests_properties(godot_seed_extension_list PROPERTIES FIXTURES_SETUP godot_project)
   add_test(NAME godot_import
-    COMMAND $ENV{GODOT} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR} --import
+    COMMAND ${MANIFOLD_GODOT_EXECUTABLE} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR} --import
   )
   add_test(NAME godot_extension_loads
-    COMMAND $ENV{GODOT} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR} --quit-after 10
+    COMMAND ${MANIFOLD_GODOT_EXECUTABLE} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR} --quit-after 10
   )
   # The player lands on the mesh through Jolt, then falls into a hole carved
   # beneath it (carve -> remesh -> new collision shape); see player.gd.
   add_test(NAME godot_player_selftest
-    COMMAND $ENV{GODOT} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR} -- --selftest
+    COMMAND ${MANIFOLD_GODOT_EXECUTABLE} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR} -- --selftest
   )
   set_tests_properties(godot_import godot_extension_loads godot_player_selftest PROPERTIES
     FIXTURES_REQUIRED godot_project

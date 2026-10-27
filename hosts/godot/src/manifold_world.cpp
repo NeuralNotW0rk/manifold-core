@@ -1,11 +1,16 @@
 #include "manifold_world.h"
 
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/image.hpp>
+#include <godot_cpp/classes/image_texture.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <vector>
 
 namespace manifold_godot {
 
@@ -20,6 +25,23 @@ constexpr int kGodotWinding[3] = {0, 2, 1};
 // Region origins snap to this many cells so the mesh doesn't shift under the
 // player between remeshes (Surface Nets is deterministic for a fixed grid).
 constexpr float kSnapCells = 8.0f;
+
+// Packs `texels` texels of `channels` floats into a float texture, row by row.
+// terrain.gdshader reads them back with texelFetch; widths are passed alongside.
+godot::Ref<godot::ImageTexture> float_texture(const float* data, uint32_t texels, int channels, int& width)
+{
+    constexpr uint32_t kMaxWidth = 4096;
+    const uint32_t count = std::max(texels, 1u);
+    width = static_cast<int>(std::min(count, kMaxWidth));
+    const int height = static_cast<int>((count + kMaxWidth - 1) / kMaxWidth);
+    godot::PackedByteArray bytes;
+    bytes.resize(int64_t(width) * height * channels * sizeof(float));
+    bytes.fill(0);
+    if (data && texels > 0)
+        std::memcpy(bytes.ptrw(), data, size_t(texels) * channels * sizeof(float));
+    const auto format = channels == 2 ? godot::Image::FORMAT_RGF : godot::Image::FORMAT_RGBAF;
+    return godot::ImageTexture::create_from_image(godot::Image::create_from_data(width, height, false, format, bytes));
+}
 
 } // namespace
 
@@ -50,6 +72,46 @@ void ManifoldWorld::_ready()
     shape_ = memnew(godot::CollisionShape3D);
     shape_->set_disabled(true);
     body_->add_child(shape_);
+
+    // With the raymarcher drawing the planet, the mesh is for physics and only
+    // casts shadows, so nearby terrain still shadows itself in Godot's lighting.
+    if (raymarch_material_.is_valid())
+        mesh_instance_->set_cast_shadows_setting(godot::GeometryInstance3D::SHADOW_CASTING_SETTING_SHADOWS_ONLY);
+    update_raymarch_material();
+}
+
+void ManifoldWorld::update_raymarch_material()
+{
+    if (!context_ || raymarch_material_.is_null())
+        return;
+    mf_planet_params planet{};
+    mf_get_planet_params(context_, &planet);
+    auto& m = *raymarch_material_.ptr();
+    m.set_shader_parameter("planet_center", Vector3(planet.center[0], planet.center[1], planet.center[2]));
+    m.set_shader_parameter("planet_radius", planet.radius);
+    m.set_shader_parameter("planet_amplitude", planet.amplitude);
+    m.set_shader_parameter("planet_frequency", planet.frequency);
+    m.set_shader_parameter("planet_octaves", static_cast<int64_t>(planet.octaves));
+    m.set_shader_parameter("planet_seed", static_cast<int64_t>(planet.seed));
+
+    mf_carve_grid grid{};
+    mf_get_carve_grid(context_, &grid);
+    // Cells are integer (offset, count) pairs; floats hold them exactly below 2^24.
+    std::vector<float> cells(size_t(grid.cell_count) * 2);
+    for (uint32_t i = 0; i < grid.cell_count; ++i) {
+        cells[2 * i] = float(grid.cells[i].offset);
+        cells[2 * i + 1] = float(grid.cells[i].count);
+    }
+    int cells_width = 1;
+    int carves_width = 1;
+    m.set_shader_parameter("carve_cells", float_texture(cells.data(), grid.cell_count, 2, cells_width));
+    m.set_shader_parameter("carves",
+                           float_texture(reinterpret_cast<const float*>(grid.carves), grid.carve_count, 4, carves_width));
+    m.set_shader_parameter("carve_cells_width", cells_width);
+    m.set_shader_parameter("carves_width", carves_width);
+    m.set_shader_parameter("carve_cell_mask", static_cast<int64_t>(grid.cell_count - 1));
+    m.set_shader_parameter("carve_global_count", static_cast<int64_t>(grid.global_count));
+    m.set_shader_parameter("carve_listed_count", static_cast<int64_t>(grid.carve_count - grid.global_count));
 }
 
 void ManifoldWorld::_physics_process(double)
@@ -154,6 +216,7 @@ bool ManifoldWorld::carve_ray(const Vector3& from, const Vector3& direction, flo
     if (mf_carve_add(context_, &carve) != MF_OK)
         return false;
     dirty_ = true;
+    update_raymarch_material();
     return true;
 }
 
@@ -216,6 +279,13 @@ void ManifoldWorld::set_material(const godot::Ref<godot::Material>& material)
     dirty_ = true;
 }
 
+void ManifoldWorld::set_raymarch_material(const godot::Ref<godot::ShaderMaterial>& material)
+{
+    raymarch_material_ = material;
+    if (is_node_ready())
+        update_raymarch_material();
+}
+
 void ManifoldWorld::_bind_methods()
 {
     using godot::ClassDB;
@@ -240,6 +310,8 @@ void ManifoldWorld::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_cells"), &ManifoldWorld::get_cells);
     ClassDB::bind_method(D_METHOD("set_material", "material"), &ManifoldWorld::set_material);
     ClassDB::bind_method(D_METHOD("get_material"), &ManifoldWorld::get_material);
+    ClassDB::bind_method(D_METHOD("set_raymarch_material", "material"), &ManifoldWorld::set_raymarch_material);
+    ClassDB::bind_method(D_METHOD("get_raymarch_material"), &ManifoldWorld::get_raymarch_material);
 
     ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "viewer_path", godot::PROPERTY_HINT_NODE_PATH_VALID_TYPES,
                               "Node3D"),
@@ -250,6 +322,9 @@ void ManifoldWorld::_bind_methods()
                  "get_cells");
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", godot::PROPERTY_HINT_RESOURCE_TYPE, "Material"),
                  "set_material", "get_material");
+    ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "raymarch_material", godot::PROPERTY_HINT_RESOURCE_TYPE,
+                              "ShaderMaterial"),
+                 "set_raymarch_material", "get_raymarch_material");
 }
 
 } // namespace manifold_godot

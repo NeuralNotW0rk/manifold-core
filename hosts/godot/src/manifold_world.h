@@ -8,6 +8,7 @@
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/static_body3d.hpp>
 
 namespace manifold_godot {
@@ -15,9 +16,13 @@ namespace manifold_godot {
 // A Manifold world in a Godot scene. Owns an mf_context and reaches Manifold
 // only through manifold.h, like every other host.
 //
-// Around the node at viewer_path it keeps a mesh of the surface (rendered,
-// and given to Godot's physics as a concave collision shape), remeshing when
-// the viewer moves a quarter of the region or the carves change.
+// Around the node at viewer_path it keeps a mesh of the surface (given to
+// Godot's physics as a concave collision shape), remeshing when the viewer
+// moves a quarter of the region or the carves change.
+//
+// With a raymarch_material (terrain.gdshader), that shader draws the whole
+// planet and the mesh only casts shadows; ManifoldWorld keeps the shader's
+// planet uniforms and carve grid textures up to date.
 class ManifoldWorld : public godot::Node3D {
     GDCLASS(ManifoldWorld, godot::Node3D)
 
@@ -50,12 +55,15 @@ public:
     int get_cells() const { return cells_; }
     void set_material(const godot::Ref<godot::Material>& material);
     godot::Ref<godot::Material> get_material() const { return material_; }
+    void set_raymarch_material(const godot::Ref<godot::ShaderMaterial>& material);
+    godot::Ref<godot::ShaderMaterial> get_raymarch_material() const { return raymarch_material_; }
 
 protected:
     static void _bind_methods();
 
 private:
     void remesh(const godot::Vector3& center);
+    void update_raymarch_material();
     godot::Vector3 planet_center() const;
 
     mf_context* context_ = nullptr;
@@ -64,6 +72,7 @@ private:
     float cell_size_ = 0.5f;
     int cells_ = 64;
     godot::Ref<godot::Material> material_;
+    godot::Ref<godot::ShaderMaterial> raymarch_material_;
 
     godot::MeshInstance3D* mesh_instance_ = nullptr;
     godot::StaticBody3D* body_ = nullptr;
