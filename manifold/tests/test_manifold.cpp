@@ -276,6 +276,80 @@ void testCarveGrid(mf_context* ctx)
     mf_destroy(bare);
 }
 
+mf_box_class classify(const mf_context* ctx, Vec3 center, float half)
+{
+    const Vec3 lo = center + Vec3{-half, -half, -half};
+    const Vec3 hi = center + Vec3{half, half, half};
+    return mf_classify_box(ctx, &lo.x, &hi.x);
+}
+
+void testClassifyBox(mf_context* ctx)
+{
+    mf_planet_params planet;
+    mf_get_planet_params(ctx, &planet);
+    const Vec3 center{planet.center[0], planet.center[1], planet.center[2]};
+
+    // A cluster of carves at the surface, plus one buried carve with a void inside.
+    Rng rng;
+    Vec3 site;
+    EXPECT(surfacePoint(ctx, normalize({0.5f, 1.0f, 0.0f}), site));
+    for (int i = 0; i < 200; ++i) {
+        const Vec3 c = site + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 40.0f;
+        const mf_carve carve = {{c.x, c.y, c.z}, 2.0f + rng.next() * 8.0f};
+        EXPECT(mf_carve_add(ctx, &carve) == MF_OK);
+    }
+    const Vec3 voidCenter = center + Vec3{0.0f, 0.0f, planet.radius - 300.0f};
+    const mf_carve buried = {{voidCenter.x, voidCenter.y, voidCenter.z}, 40.0f};
+    EXPECT(mf_carve_add(ctx, &buried) == MF_OK);
+
+    // Useful: these must be decided, not left as "maybe".
+    EXPECT(classify(ctx, center, 1000.0f) == MF_BOX_SOLID); // core, despite the carves
+    EXPECT(classify(ctx, center + Vec3{0.0f, 4000.0f, 0.0f}, 500.0f) == MF_BOX_EMPTY); // space
+    EXPECT(classify(ctx, voidCenter, 10.0f) == MF_BOX_EMPTY); // inside the buried void
+    EXPECT(classify(ctx, site, 2.0f) == MF_BOX_SURFACE);
+
+    // Safe: empty boxes hold no rock and solid boxes no air, checked by
+    // sampling corners and interior points of random boxes of many sizes.
+    int wrong = 0;
+    int decided = 0;
+    for (int i = 0; i < 3000; ++i) {
+        const float half = 0.5f * std::pow(2.0f, rng.next() * 12.0f); // 0.5 m to 2 km
+        Vec3 c;
+        switch (i % 3) {
+        case 0: c = site + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 80.0f; break;
+        case 1: c = voidCenter + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 60.0f; break;
+        default: c = center + rng.direction() * (rng.next() * (planet.radius + planet.amplitude + 500.0f)); break;
+        }
+        const mf_box_class result = classify(ctx, c, half);
+        if (result == MF_BOX_SURFACE)
+            continue;
+        ++decided;
+        for (int j = 0; j < 64; ++j) {
+            const Vec3 offset = j < 8 ? Vec3{j & 1 ? half : -half, j & 2 ? half : -half, j & 4 ? half : -half}
+                                      : Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * half;
+            const float d = sde(ctx, c + offset);
+            if ((result == MF_BOX_EMPTY && d < 0.0f) || (result == MF_BOX_SOLID && d > 0.0f)) {
+                ++wrong;
+                break;
+            }
+        }
+    }
+    if (wrong)
+        std::printf("classify_box: %d of %d decided boxes were wrong\n", wrong, decided);
+    EXPECT(wrong == 0);
+    EXPECT(decided > 1000);
+
+    // Bad input gets the answer that never skips anything.
+    const float lo[3] = {1.0f, 0.0f, 0.0f};
+    const float hi[3] = {0.0f, 1.0f, 1.0f};
+    const float nan[3] = {NAN, 0.0f, 0.0f};
+    EXPECT(mf_classify_box(ctx, lo, hi) == MF_BOX_SURFACE);
+    EXPECT(mf_classify_box(ctx, nan, hi) == MF_BOX_SURFACE);
+    EXPECT(mf_classify_box(ctx, nullptr, hi) == MF_BOX_SURFACE);
+
+    mf_carve_clear(ctx);
+}
+
 void testParams(mf_context* ctx)
 {
     mf_planet_params p;
@@ -324,6 +398,7 @@ int main()
     testRaycast(ctx);
     testCarves(ctx);
     testCarveGrid(ctx);
+    testClassifyBox(ctx);
     testParams(ctx);
     mf_destroy(ctx);
 

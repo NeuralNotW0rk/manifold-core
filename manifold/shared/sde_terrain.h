@@ -95,15 +95,15 @@ SDE_FN float sdePlanet(SdePlanet planet, float3 p)
 {
     float3 rel = p - planet.center;
     float r = length(rel);
+    // All terrain lies in the shell [radius, radius + amplitude]. Below it the
+    // surface is at least radius - r away: a guaranteed bound, and larger than
+    // the scaled estimate wherever that estimate could be trusted.
+    if (r < planet.radius)
+        return r - planet.radius;
     float3 dir = rel * (1.0f / max(r, 0.000001f));
     float d = (r - planet.radius - sdePlanetHeight(planet, dir)) * kSdeStepScale;
-    // All terrain lies in the shell [radius, radius + amplitude], which gives
-    // exact bounds off the shell: fast steps from space, and no overestimate
-    // just beneath the shell where the scaled estimate is least trustworthy.
-    d = max(d, r - planet.radius - planet.amplitude);
-    if (r < planet.radius)
-        d = max(d, r - planet.radius);
-    return d;
+    // Above the shell the distance to it is exact, so rays from space step fast.
+    return max(d, r - planet.radius - planet.amplitude);
 }
 
 // Distance at which a ray marched to t counts as touching the surface. CPU

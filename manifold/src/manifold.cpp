@@ -166,6 +166,59 @@ float evalSde(const mf_context& ctx, float3 p)
     return sdeApplyCarveGrid(sdePlanet(ctx.planet, p), p, ctx.grid.view());
 }
 
+// With c the box centre and h its half-diagonal, every carve whose sphere
+// comes within h of c is applied at c; the rest can't touch the box. Then
+// d > h means the box is air and d < -h means it's solid. (Point evaluation
+// can't be used directly: in rock the grid caps depth, so big boxes would
+// never come out solid once any carve exists.)
+mf_box_class classifyBox(const mf_context& ctx, float3 lo, float3 hi)
+{
+    using namespace manifold::sde;
+    const float3 c = (lo + hi) * 0.5f;
+    const float h = length((hi - lo) * 0.5f);
+    float d = sdePlanet(ctx.planet, c);
+
+    // Carves within h of c all overlap some cell of the cube [c - h, c + h],
+    // so they're in those cells' lists or the global list. Walking the cells
+    // only pays off when there are fewer of them than carves.
+    const CarveGrid& grid = ctx.grid;
+    const uint32_t listed = static_cast<uint32_t>(grid.carves.size()) - grid.globalCount;
+    bool walkCells = listed > 0 && h < kMaxListedReach && std::fabs(c.x) < kMaxListedCoord
+                  && std::fabs(c.y) < kMaxListedCoord && std::fabs(c.z) < kMaxListedCoord;
+    int lo3[3] = {}, hi3[3] = {};
+    if (walkCells) {
+        const float cc[3] = {c.x, c.y, c.z};
+        uint64_t cellCount = 1;
+        for (int a = 0; a < 3; ++a) {
+            lo3[a] = sdeCarveCellCoord(cc[a] - h);
+            hi3[a] = sdeCarveCellCoord(cc[a] + h);
+            cellCount *= static_cast<uint64_t>(hi3[a] - lo3[a] + 1);
+        }
+        walkCells = cellCount <= ctx.carves.size();
+    }
+    if (walkCells) {
+        for (uint32_t i = 0; i < grid.globalCount; ++i)
+            d = sdeApplyCarve(d, c, grid.carves[i]);
+        const uint32_t mask = static_cast<uint32_t>(grid.cells.size() - 1);
+        for (int x = lo3[0]; x <= hi3[0]; ++x)
+            for (int y = lo3[1]; y <= hi3[1]; ++y)
+                for (int z = lo3[2]; z <= hi3[2]; ++z) {
+                    const SdeCarveCell cell = grid.cells[sdeCarveSlot(x, y, z, mask)];
+                    for (uint32_t j = 0; j < cell.count; ++j)
+                        d = sdeApplyCarve(d, c, grid.carves[cell.offset + j]);
+                }
+    } else {
+        for (const mf_carve& carve : ctx.carves)
+            d = sdeApplyCarve(d, c, toSde(carve));
+    }
+
+    if (d > h)
+        return MF_BOX_EMPTY;
+    if (d < -h)
+        return MF_BOX_SOLID;
+    return MF_BOX_SURFACE;
+}
+
 } // namespace
 
 extern "C" {
@@ -238,6 +291,18 @@ mf_result mf_sde_eval_batch(const mf_context* ctx, const float* positions_xyz, u
         out_distances[i] = evalSde(*ctx, float3(p[0], p[1], p[2]));
     }
     return MF_OK;
+}
+
+mf_box_class mf_classify_box(const mf_context* ctx, const float box_min[3], const float box_max[3])
+{
+    if (!ctx || !box_min || !box_max)
+        return MF_BOX_SURFACE;
+    const float3 lo(box_min[0], box_min[1], box_min[2]);
+    const float3 hi(box_max[0], box_max[1], box_max[2]);
+    // Written so NaNs fail.
+    if (!(lo.x <= hi.x && lo.y <= hi.y && lo.z <= hi.z) || !isFinite(lo.x + lo.y + lo.z + hi.x + hi.y + hi.z))
+        return MF_BOX_SURFACE;
+    return classifyBox(*ctx, lo, hi);
 }
 
 uint32_t mf_raycast(const mf_context* ctx, const float origin[3], const float dir[3], float max_distance,

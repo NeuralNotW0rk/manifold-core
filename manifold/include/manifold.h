@@ -87,6 +87,19 @@ MF_API mf_result mf_set_planet_params(mf_context* ctx, const mf_planet_params* p
  * A conservative bound, not an exact distance; safe to step along. */
 MF_API float mf_sde_eval(const mf_context* ctx, float x, float y, float z);
 
+/* What an axis-aligned box can contain. EMPTY and SOLID are guarantees;
+ * SURFACE only means the box might contain surface. */
+typedef enum mf_box_class {
+    MF_BOX_EMPTY = 0,  /* all air, carves included */
+    MF_BOX_SOLID = 1,  /* all solid ground */
+    MF_BOX_SURFACE = 2 /* may contain surface */
+} mf_box_class;
+
+/* Classifies the box [box_min, box_max]. Conservative: invalid arguments
+ * (NULL, NaN, or min > max) give MF_BOX_SURFACE, the answer that never skips
+ * anything. */
+MF_API mf_box_class mf_classify_box(const mf_context* ctx, const float box_min[3], const float box_max[3]);
+
 /* Marches from origin along dir (normalised by the callee) for up to
  * max_distance metres, using the same hit test as the GPU raymarcher.
  * Returns 1 and writes the distance travelled to *out_distance on a hit;
