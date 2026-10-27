@@ -22,8 +22,7 @@ struct Vec3 {
     float x, y, z;
 };
 
-Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-Vec3 operator*(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }Vec3 operator*(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
 Vec3 cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 Vec3 normalize(Vec3 v)
 {
@@ -49,6 +48,8 @@ constexpr float kMoveSpeed = 40.0f; // m/s; Shift multiplies by 5
 constexpr float kMouseSensitivity = 0.0025f;
 constexpr float kVerticalFov = 1.2f; // radians, about 69 degrees
 constexpr uint32_t kMaxRaySteps = 256;
+constexpr float kCarveRadius = 6.0f;
+constexpr float kPickRange = 2000.0f;
 
 void copy(float (&dst)[3], Vec3 v)
 {
@@ -84,6 +85,31 @@ FrameConstants buildFrameConstants(const Camera& cam, const mf_terrain_params& t
     fc.frequency = terrain.frequency;
     fc.octaves = terrain.octaves;
     return fc;
+}
+
+// Ray through a window point, built the same way fsMain in raymarch.slang builds
+// its rays. ndcX and ndcY run from -1 to 1, with +Y up.
+Vec3 rayThrough(const Camera& cam, float aspect, float ndcX, float ndcY)
+{
+    const float tanHalfFov = std::tan(kVerticalFov * 0.5f);
+    return normalize(cam.forward() + cam.right() * (ndcX * aspect * tanHalfFov)
+                     + cam.up() * (ndcY * tanHalfFov));
+}
+
+// Sphere-traces Manifold's SDE on the CPU, with the shader's hit threshold.
+bool raycast(const mf_context* manifold, Vec3 origin, Vec3 dir, Vec3& hit)
+{
+    float t = 0.0f;
+    for (int i = 0; i < 512 && t < kPickRange; ++i) {
+        const Vec3 p = origin + dir * t;
+        const float d = mf_sde_eval(manifold, p.x, p.y, p.z);
+        if (d < 0.0004f * t + 0.001f) {
+            hit = p;
+            return true;
+        }
+        t += d;
+    }
+    return false;
 }
 
 void move(Camera& cam, float dt)
@@ -143,6 +169,21 @@ int run()
                 if (e.button.button == SDL_BUTTON_RIGHT) {
                     looking = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
                     SDL_SetWindowRelativeMouseMode(window, looking);
+                } else if (e.button.button == SDL_BUTTON_LEFT && e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                    // Carve under the cursor, or at screen centre while looking around.
+                    float ndcX = 0.0f, ndcY = 0.0f;
+                    int w = 0, h = 0;
+                    SDL_GetWindowSize(window, &w, &h);
+                    if (!looking && w > 0 && h > 0) {
+                        ndcX = e.button.x / static_cast<float>(w) * 2.0f - 1.0f;
+                        ndcY = 1.0f - e.button.y / static_cast<float>(h) * 2.0f;
+                    }
+                    Vec3 hit;
+                    if (raycast(manifold, cam.position, rayThrough(cam, renderer.aspect(), ndcX, ndcY), hit)) {
+                        const mf_carve carve = {{hit.x, hit.y, hit.z}, kCarveRadius};
+                        mf_carve_add(manifold, &carve);
+                        SDL_Log("carve %u at (%.1f, %.1f, %.1f)", mf_carve_count(manifold), hit.x, hit.y, hit.z);
+                    }
                 }
                 break;
             case SDL_EVENT_MOUSE_MOTION:
@@ -160,6 +201,9 @@ int run()
                     terrain.seed += 1;
                     mf_set_terrain_params(manifold, &terrain);
                     SDL_Log("seed %u", terrain.seed);
+                } else if (e.key.scancode == SDL_SCANCODE_C) {
+                    mf_carve_clear(manifold);
+                    SDL_Log("carves cleared");
                 }
                 break;
             default:

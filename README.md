@@ -52,6 +52,8 @@ startup project. In VS Code, the CMake Tools extension picks up the presets.
 | W A S D | Move |
 | Space / Left Ctrl | Up / down |
 | Left Shift | Move faster |
+| Left click | Carve a hole where you point (screen centre while looking) |
+| C | Clear carves |
 | R | Next terrain seed |
 | Esc | Quit |
 
