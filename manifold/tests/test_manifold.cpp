@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <utility>
+#include <vector>
 
 extern "C" uint32_t mf_c_abi_check(void);
 
@@ -25,7 +27,8 @@ struct Vec3 {
 
 Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
 Vec3 operator*(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
-Vec3 normalize(Vec3 v) { return v * (1.0f / std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z)); }
+float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Vec3 normalize(Vec3 v) { return v * (1.0f / std::sqrt(dot(v, v))); }
 
 float sde(const mf_context* ctx, Vec3 p) { return mf_sde_eval(ctx, p.x, p.y, p.z); }
 
@@ -350,6 +353,135 @@ void testClassifyBox(mf_context* ctx)
     mf_carve_clear(ctx);
 }
 
+// Narrows air point a and rock point b down to a pair straddling the surface.
+// Returns false if a isn't air or b isn't rock.
+bool bisectSurface(const mf_context* ctx, Vec3 a, Vec3 b, Vec3& outAir, Vec3& outRock)
+{
+    if (!(sde(ctx, a) > 0.0f) || !(sde(ctx, b) < 0.0f))
+        return false;
+    for (int i = 0; i < 40; ++i) {
+        const Vec3 m = (a + b) * 0.5f;
+        (sde(ctx, m) > 0.0f ? a : b) = m;
+    }
+    outAir = a;
+    outRock = b;
+    return true;
+}
+
+bool inAnyCell(const std::vector<mf_surface_cell>& cells, Vec3 p, float slack)
+{
+    for (const mf_surface_cell& c : cells) {
+        const float h = c.half_size + slack;
+        if (std::fabs(p.x - c.center[0]) <= h && std::fabs(p.y - c.center[1]) <= h
+            && std::fabs(p.z - c.center[2]) <= h)
+            return true;
+    }
+    return false;
+}
+
+void testSurfaceCells(mf_context* ctx)
+{
+    mf_planet_params planet;
+    mf_get_planet_params(ctx, &planet);
+    const Vec3 center{planet.center[0], planet.center[1], planet.center[2]};
+
+    Rng rng;
+    const Vec3 up = normalize({0.1f, 1.0f, 0.3f});
+    Vec3 ground;
+    EXPECT(surfacePoint(ctx, up, ground));
+    const Vec3 viewer = ground + up * 20.0f;
+    for (int i = 0; i < 100; ++i) {
+        const Vec3 c = ground + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 30.0f;
+        const mf_carve carve = {{c.x, c.y, c.z}, 2.0f + rng.next() * 6.0f};
+        EXPECT(mf_carve_add(ctx, &carve) == MF_OK);
+    }
+    const Vec3 voidCenter = center + up * (planet.radius - 200.0f);
+    const float voidRadius = 30.0f;
+    const mf_carve buried = {{voidCenter.x, voidCenter.y, voidCenter.z}, voidRadius};
+    EXPECT(mf_carve_add(ctx, &buried) == MF_OK);
+
+    mf_surface_cell_params params{};
+    params.center[0] = center.x;
+    params.center[1] = center.y;
+    params.center[2] = center.z;
+    params.half_size = planet.radius + planet.amplitude + 10.0f;
+    params.viewer[0] = viewer.x;
+    params.viewer[1] = viewer.y;
+    params.viewer[2] = viewer.z;
+    params.detail = 0.1f;
+    params.min_half_size = 1.0f;
+
+    uint32_t needed = 0;
+    EXPECT(mf_surface_cells(ctx, &params, nullptr, 0, &needed) == MF_ERROR_CAPACITY);
+    EXPECT(needed > 100);
+    std::vector<mf_surface_cell> cells(needed);
+    uint32_t count = 0;
+    EXPECT(mf_surface_cells(ctx, &params, cells.data(), needed, &count) == MF_OK);
+    EXPECT(count == needed);
+
+    // Every surface point lies in some cell. Points come from rays onto the
+    // terrain all round the planet, rays from the viewer into the carved
+    // area, and the wall of the buried void, each bisected to the surface.
+    std::vector<std::pair<Vec3, Vec3>> straddles;
+    Vec3 air, rock;
+    for (int i = 0; i < 300; ++i) {
+        Vec3 hit;
+        const Vec3 dir = rng.direction();
+        if (surfacePoint(ctx, dir, hit) && bisectSurface(ctx, hit + dir * 1.0f, hit + dir * -1.0f, air, rock))
+            straddles.emplace_back(air, rock);
+    }
+    for (int i = 0; i < 300; ++i) {
+        Vec3 dir = rng.direction();
+        if (dot(dir, up) > 0.0f)
+            dir = dir + up * (-2.0f * dot(dir, up)); // look downward
+        float t = 0.0f;
+        if (mf_raycast(ctx, &viewer.x, &dir.x, 500.0f, &t) && t > 0.5f
+            && bisectSurface(ctx, viewer + dir * (t - 0.5f), viewer + dir * (t + 0.5f), air, rock))
+            straddles.emplace_back(air, rock);
+    }
+    for (int i = 0; i < 100; ++i) {
+        const Vec3 dir = rng.direction();
+        if (bisectSurface(ctx, voidCenter + dir * (voidRadius - 0.5f), voidCenter + dir * (voidRadius + 0.5f), air,
+                          rock))
+            straddles.emplace_back(air, rock);
+    }
+    EXPECT(straddles.size() > 500);
+    int missed = 0;
+    for (const auto& [a, r] : straddles)
+        missed += !(inAnyCell(cells, a, 1e-3f) || inAnyCell(cells, r, 1e-3f));
+    if (missed)
+        std::printf("surface cells: %d of %zu surface points outside every cell\n", missed, straddles.size());
+    EXPECT(missed == 0);
+
+    // Fine near the viewer, coarse far away.
+    float nearMax = 0.0f;
+    float overallMax = 0.0f;
+    for (const mf_surface_cell& c : cells) {
+        const Vec3 cc{c.center[0], c.center[1], c.center[2]};
+        const Vec3 rel = cc + viewer * -1.0f;
+        if (std::sqrt(dot(rel, rel)) < 30.0f)
+            nearMax = std::max(nearMax, c.half_size);
+        overallMax = std::max(overallMax, c.half_size);
+    }
+    EXPECT(nearMax > 0.0f && nearMax <= 4.0f);
+    EXPECT(overallMax >= 64.0f);
+
+    // Too small a buffer: the first `capacity` cells are written, nothing past them.
+    std::vector<mf_surface_cell> small(11);
+    small[10].half_size = -7.0f;
+    EXPECT(mf_surface_cells(ctx, &params, small.data(), 10, &count) == MF_ERROR_CAPACITY);
+    EXPECT(count == needed);
+    EXPECT(small[10].half_size == -7.0f);
+    EXPECT(!cells.empty() && small[0].half_size == cells[0].half_size);
+
+    mf_surface_cell_params bad = params;
+    bad.min_half_size = 0.0f;
+    EXPECT(mf_surface_cells(ctx, &bad, cells.data(), needed, &count) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_surface_cells(ctx, &params, nullptr, 5, &count) == MF_ERROR_INVALID_ARGUMENT);
+
+    mf_carve_clear(ctx);
+}
+
 void testParams(mf_context* ctx)
 {
     mf_planet_params p;
@@ -382,6 +514,7 @@ void testParams(mf_context* ctx)
 
 int main()
 {
+    std::setvbuf(stdout, nullptr, _IONBF, 0); // keep failures printed before a crash
     EXPECT(mf_api_version() == MF_API_VERSION);
     EXPECT(mf_c_abi_check() == MF_API_VERSION);
 
@@ -399,6 +532,7 @@ int main()
     testCarves(ctx);
     testCarveGrid(ctx);
     testClassifyBox(ctx);
+    testSurfaceCells(ctx);
     testParams(ctx);
     mf_destroy(ctx);
 

@@ -305,6 +305,60 @@ mf_box_class mf_classify_box(const mf_context* ctx, const float box_min[3], cons
     return classifyBox(*ctx, lo, hi);
 }
 
+mf_result mf_surface_cells(const mf_context* ctx, const mf_surface_cell_params* params, mf_surface_cell* out_cells,
+                           uint32_t capacity, uint32_t* out_count)
+{
+    if (!ctx || !params || !out_count || (capacity > 0 && !out_cells))
+        return MF_ERROR_INVALID_ARGUMENT;
+    const mf_surface_cell_params& p = *params;
+    if (!isFinite(p.center[0] + p.center[1] + p.center[2] + p.viewer[0] + p.viewer[1] + p.viewer[2])
+        || !(p.half_size > 0.0f) || !isFinite(p.half_size) || !(p.min_half_size > 0.0f) || !(p.detail >= 0.0f)
+        || !isFinite(p.detail))
+        return MF_ERROR_INVALID_ARGUMENT;
+
+    // Depth-first with a fixed stack: each level leaves at most 7 siblings
+    // waiting, so no allocation is needed.
+    constexpr int kMaxDepth = 24;
+    struct Node {
+        float3 center;
+        float half;
+        int depth;
+    };
+    Node stack[7 * kMaxDepth + 1];
+    int top = 0;
+    stack[top++] = {float3(p.center[0], p.center[1], p.center[2]), p.half_size, 0};
+    const float3 viewer(p.viewer[0], p.viewer[1], p.viewer[2]);
+
+    uint64_t count = 0;
+    while (top > 0) {
+        const Node n = stack[--top];
+        const float3 extent(n.half, n.half, n.half);
+        if (classifyBox(*ctx, n.center - extent, n.center + extent) != MF_BOX_SURFACE)
+            continue;
+
+        // Distance from the viewer to the nearest point of the cube.
+        const float3 rel = viewer - n.center;
+        const float3 outside(std::max(std::fabs(rel.x) - n.half, 0.0f), std::max(std::fabs(rel.y) - n.half, 0.0f),
+                             std::max(std::fabs(rel.z) - n.half, 0.0f));
+        const float distance = manifold::sde::length(outside);
+
+        const float childHalf = n.half * 0.5f;
+        if (n.depth < kMaxDepth && childHalf >= p.min_half_size && n.half > p.detail * distance) {
+            for (int i = 0; i < 8; ++i) {
+                const float3 offset(i & 1 ? childHalf : -childHalf, i & 2 ? childHalf : -childHalf,
+                                    i & 4 ? childHalf : -childHalf);
+                stack[top++] = {n.center + offset, childHalf, n.depth + 1};
+            }
+        } else {
+            if (count < capacity)
+                out_cells[count] = {{n.center.x, n.center.y, n.center.z}, n.half};
+            ++count;
+        }
+    }
+    *out_count = static_cast<uint32_t>(std::min<uint64_t>(count, UINT32_MAX));
+    return count > capacity ? MF_ERROR_CAPACITY : MF_OK;
+}
+
 uint32_t mf_raycast(const mf_context* ctx, const float origin[3], const float dir[3], float max_distance,
                     float* out_distance)
 {

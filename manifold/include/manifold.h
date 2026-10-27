@@ -34,7 +34,8 @@ typedef struct mf_context mf_context;
 typedef enum mf_result {
     MF_OK = 0,
     MF_ERROR_INVALID_ARGUMENT = 1,
-    MF_ERROR_OUT_OF_MEMORY = 2
+    MF_ERROR_OUT_OF_MEMORY = 2,
+    MF_ERROR_CAPACITY = 3 /* output buffer too small; the call reports the size needed */
 } mf_result;
 
 /* Mirrors SdePlanet in manifold/shared/sde_terrain.h, which the GPU uses too.
@@ -99,6 +100,29 @@ typedef enum mf_box_class {
  * (NULL, NaN, or min > max) give MF_BOX_SURFACE, the answer that never skips
  * anything. */
 MF_API mf_box_class mf_classify_box(const mf_context* ctx, const float box_min[3], const float box_max[3]);
+
+/* A cube that may contain surface. 16 bytes, so arrays upload to the GPU as-is. */
+typedef struct mf_surface_cell {
+    float center[3];
+    float half_size;
+} mf_surface_cell;
+
+typedef struct mf_surface_cell_params {
+    float center[3];     /* root cube to subdivide */
+    float half_size;
+    float viewer[3];     /* detail is highest here */
+    float detail;        /* split while half_size > detail * distance to viewer; smaller is finer */
+    float min_half_size; /* never split below this; > 0 */
+} mf_surface_cell_params;
+
+/* Subdivides the root cube as an octree, dropping cubes that mf_classify_box
+ * proves empty or solid, and writes the remaining leaves: together they
+ * contain every point of surface inside the root. Cells are coarser further
+ * from the viewer. If more than capacity cells result, writes the first
+ * capacity, sets *out_count to the number needed and returns
+ * MF_ERROR_CAPACITY; out_cells may be NULL when capacity is 0. */
+MF_API mf_result mf_surface_cells(const mf_context* ctx, const mf_surface_cell_params* params,
+                                  mf_surface_cell* out_cells, uint32_t capacity, uint32_t* out_count);
 
 /* Marches from origin along dir (normalised by the callee) for up to
  * max_distance metres, using the same hit test as the GPU raymarcher.
