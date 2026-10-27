@@ -21,7 +21,7 @@ hosts/native/         SDL3 + Vulkan 1.3 runtime (volk loader, dynamic rendering)
 ```
 
 Later hosts (`hosts/godot`, `hosts/unreal`, `hosts/dotnet`) wrap the same Manifold
-library. Build with `-DMANIFOLD_SHARED=ON` to get a DLL they can load.
+library as a DLL (see the shared presets under Building).
 
 ## Rules for Manifold
 
@@ -48,6 +48,16 @@ build/bin/Debug/manifold_native.exe
 
 `build/manifold_core.sln` opens in Visual Studio with `manifold_native` as the
 startup project. In VS Code, the CMake Tools extension picks up the presets.
+
+To build Manifold as the DLL other engines load, use the shared presets, which
+build into `build-shared/` and run the same tests against the DLL. It exports
+only the `mf_*` functions and depends only on the MSVC runtime.
+
+```sh
+cmake --preset windows-shared
+cmake --build --preset shared-release
+ctest --preset shared-release
+```
 
 ## Controls
 

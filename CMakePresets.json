@@ -11,17 +11,40 @@
       "cacheVariables": {
         "VCPKG_TARGET_TRIPLET": "x64-windows"
       }
+    },
+    {
+      "name": "windows-shared",
+      "inherits": "windows",
+      "displayName": "Windows, Manifold as a DLL (what engine hosts load)",
+      "binaryDir": "${sourceDir}/build-shared",
+      "cacheVariables": {
+        "MANIFOLD_SHARED": "ON"
+      }
     }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "windows", "configuration": "Debug" },
-    { "name": "release", "configurePreset": "windows", "configuration": "Release" }
+    { "name": "release", "configurePreset": "windows", "configuration": "Release" },
+    { "name": "shared-debug", "configurePreset": "windows-shared", "configuration": "Debug" },
+    { "name": "shared-release", "configurePreset": "windows-shared", "configuration": "Release" }
   ],
   "testPresets": [
     {
       "name": "debug",
       "configurePreset": "windows",
       "configuration": "Debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "shared-debug",
+      "configurePreset": "windows-shared",
+      "configuration": "Debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "shared-release",
+      "configurePreset": "windows-shared",
+      "configuration": "Release",
       "output": { "outputOnFailure": true }
     }
   ]
