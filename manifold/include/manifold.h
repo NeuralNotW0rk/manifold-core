@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 1u
+#define MF_API_VERSION 2u
 
 typedef struct mf_context mf_context;
 
@@ -37,14 +37,17 @@ typedef enum mf_result {
     MF_ERROR_OUT_OF_MEMORY = 2
 } mf_result;
 
-/* Mirrors SdeTerrain in manifold/shared/sde_terrain.h, which the GPU uses too. */
-typedef struct mf_terrain_params {
+/* Mirrors SdePlanet in manifold/shared/sde_terrain.h, which the GPU uses too.
+ * The surface lies between radius and radius + amplitude from center, so
+ * "up" anywhere is away from center. */
+typedef struct mf_planet_params {
+    float center[3];
+    float radius;     /* lowest valleys, metres from center; > 0 */
+    float amplitude;  /* highest peaks above radius, metres; >= 0 */
+    float frequency;  /* features per metre of ground in the first octave */
+    uint32_t octaves; /* 1..16 */
     uint32_t seed;
-    float base_height; /* world-space height of the lowest valleys, metres */
-    float amplitude;   /* peak height above base_height, metres */
-    float frequency;   /* features per metre in the first octave */
-    uint32_t octaves;  /* 1..16 */
-} mf_terrain_params;
+} mf_planet_params;
 
 /* A sphere subtracted from the terrain (runtime CSG carve). */
 typedef struct mf_carve {
@@ -53,21 +56,26 @@ typedef struct mf_carve {
 } mf_carve;
 
 MF_API uint32_t mf_api_version(void);
-MF_API void mf_default_terrain_params(mf_terrain_params* out_params);
+MF_API void mf_default_planet_params(mf_planet_params* out_params);
 
 /* params may be NULL to use the defaults. */
-MF_API mf_result mf_create(const mf_terrain_params* params, mf_context** out_ctx);
+MF_API mf_result mf_create(const mf_planet_params* params, mf_context** out_ctx);
 MF_API void mf_destroy(mf_context* ctx);
 
-MF_API mf_result mf_get_terrain_params(const mf_context* ctx, mf_terrain_params* out_params);
-MF_API mf_result mf_set_terrain_params(mf_context* ctx, const mf_terrain_params* params);
-
-/* Terrain surface height at (x, z), ignoring carves. */
-MF_API float mf_terrain_height(const mf_context* ctx, float x, float z);
+MF_API mf_result mf_get_planet_params(const mf_context* ctx, mf_planet_params* out_params);
+MF_API mf_result mf_set_planet_params(mf_context* ctx, const mf_planet_params* params);
 
 /* Signed distance estimate including carves: negative inside solid ground.
  * A conservative bound, not an exact distance; safe to step along. */
 MF_API float mf_sde_eval(const mf_context* ctx, float x, float y, float z);
+
+/* Marches from origin along dir (normalised by the callee) for up to
+ * max_distance metres, using the same hit test as the GPU raymarcher.
+ * Returns 1 and writes the distance travelled to *out_distance on a hit;
+ * returns 0 and leaves *out_distance alone on a miss or invalid argument.
+ * Starting inside solid ground counts as a hit at distance 0. */
+MF_API uint32_t mf_raycast(const mf_context* ctx, const float origin[3], const float dir[3],
+                           float max_distance, float* out_distance);
 
 /* Batch form for physics meshing: positions_xyz holds count packed xyz triples. */
 MF_API mf_result mf_sde_eval_batch(const mf_context* ctx, const float* positions_xyz,

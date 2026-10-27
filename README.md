@@ -4,9 +4,9 @@ An engine-agnostic core for a procedural exploration game, on its own C++
 stack. The game lives in Manifold; thin hosts render it, collide with it, and play it.
 
 The world is fully 3D: small planets and other shapes on the order of 10 km
-across, such as sphere/Mandelbox hybrids, with overhangs and caves. Today's Y-up
-heightfield is only a starting point, so new interfaces should assume neither an
-up axis nor a grid of 2D chunks.
+across, such as sphere/Mandelbox hybrids, with overhangs and caves. Today's world
+is a single noise-displaced planet 5 km across; new interfaces should assume
+neither a fixed up axis nor a grid of 2D chunks.
 
 ## Layout
 
@@ -55,7 +55,7 @@ startup project. In VS Code, the CMake Tools extension picks up the presets.
 | --- | --- |
 | Hold right mouse | Look around |
 | W A S D | Move |
-| Space / Left Ctrl | Up / down |
+| Space / Left Ctrl | Up / down (away from / toward the planet centre) |
 | Left Shift | Move faster |
 | Left click | Carve a hole where you point (screen centre while looking) |
 | C | Clear carves |

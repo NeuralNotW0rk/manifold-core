@@ -13,13 +13,13 @@ struct FrameConstants
     float3 cameraRight;   float aspect;
     float3 cameraUp;      uint maxSteps;
     SdeCarve* carves;     uint carveCount; uint carvePadding; // buffer device address
-    SdeTerrain terrain;
+    SdePlanet planet;
 };
 
 [[vk::push_constant]]
 ConstantBuffer<FrameConstants> pc;
 
-static const float kFar = 6000.0f;
+static const float kFar = 20000.0f;
 static const float3 kSunDir = float3(0.725f, 0.544f, 0.423f);
 
 struct VSOut
@@ -43,7 +43,7 @@ VSOut vsMain(uint vertexId : SV_VertexID)
 // every step, which is fine for tens of carves; past that they need culling.
 float map(float3 p)
 {
-    float d = sdeTerrain(pc.terrain, p);
+    float d = sdePlanet(pc.planet, p);
     for (uint i = 0u; i < pc.carveCount; i++)
         d = sdeApplyCarve(d, p, pc.carves[i]);
     return d;
@@ -72,9 +72,16 @@ float softShadow(float3 ro, float3 rd)
     return saturate(res);
 }
 
+// "Up" is away from the planet centre, not a world axis.
+float3 upAt(float3 p)
+{
+    return normalize(p - pc.planet.center);
+}
+
 float3 skyColor(float3 rd)
 {
-    float3 col = lerp(float3(0.75f, 0.82f, 0.9f), float3(0.22f, 0.4f, 0.75f), saturate(rd.y * 1.5f));
+    float elevation = dot(rd, upAt(pc.cameraPos));
+    float3 col = lerp(float3(0.75f, 0.82f, 0.9f), float3(0.22f, 0.4f, 0.75f), saturate(elevation * 1.5f));
     float sun = saturate(dot(rd, kSunDir));
     col += float3(1.0f, 0.85f, 0.6f) * (pow(sun, 600.0f) * 8.0f + pow(sun, 8.0f) * 0.25f);
     return col;
@@ -83,20 +90,22 @@ float3 skyColor(float3 rd)
 float3 shade(float3 p, float3 rd, float t)
 {
     float3 n = calcNormal(p, t);
-    float heightN = saturate((p.y - pc.terrain.baseHeight) / max(pc.terrain.amplitude, 1.0f));
+    float3 up = upAt(p);
+    float flatness = dot(n, up);
+    float heightN = saturate((length(p - pc.planet.center) - pc.planet.radius) / max(pc.planet.amplitude, 1.0f));
 
     float3 grass = float3(0.18f, 0.3f, 0.1f);
     float3 rock = float3(0.35f, 0.3f, 0.26f);
     float3 snow = float3(0.9f, 0.92f, 0.95f);
-    float3 albedo = lerp(rock, grass, smoothstep(0.7f, 0.85f, n.y));
-    albedo = lerp(albedo, snow, smoothstep(0.55f, 0.7f, heightN) * smoothstep(0.6f, 0.8f, n.y));
+    float3 albedo = lerp(rock, grass, smoothstep(0.7f, 0.85f, flatness));
+    albedo = lerp(albedo, snow, smoothstep(0.55f, 0.7f, heightN) * smoothstep(0.6f, 0.8f, flatness));
 
     float diffuse = saturate(dot(n, kSunDir)) * softShadow(p + n * 0.05f, kSunDir);
-    float skyLight = saturate(0.5f + 0.5f * n.y);
+    float skyLight = saturate(0.5f + 0.5f * flatness);
     float3 col = albedo * (float3(1.0f, 0.9f, 0.75f) * 2.5f * diffuse
                          + float3(0.35f, 0.45f, 0.6f) * 0.6f * skyLight);
 
-    float fog = 1.0f - exp(-t * 0.0006f);
+    float fog = 1.0f - exp(-t * 0.00015f);
     return lerp(col, skyColor(rd), fog);
 }
 
@@ -113,7 +122,7 @@ float4 fsMain(VSOut input) : SV_Target
     for (uint i = 0; i < pc.maxSteps; i++)
     {
         float d = map(ro + rd * t);
-        if (d < 0.0004f * t + 0.001f || t > kFar)
+        if (d < sdeHitThreshold(t) || t > kFar)
             break;
         t += d;
     }

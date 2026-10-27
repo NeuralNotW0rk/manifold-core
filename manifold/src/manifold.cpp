@@ -8,20 +8,23 @@
 #include <vector>
 
 struct mf_context {
-    manifold::sde::SdeTerrain terrain;
+    manifold::sde::SdePlanet planet;
     std::vector<mf_carve> carves;
 };
 
 namespace {
 
-manifold::sde::SdeTerrain toSde(const mf_terrain_params& p)
+using manifold::sde::float3;
+
+manifold::sde::SdePlanet toSde(const mf_planet_params& p)
 {
-    return {p.seed, p.base_height, p.amplitude, p.frequency, p.octaves};
+    return {float3(p.center[0], p.center[1], p.center[2]), p.radius, p.amplitude, p.frequency, p.octaves,
+            p.seed};
 }
 
-mf_terrain_params fromSde(const manifold::sde::SdeTerrain& t)
+mf_planet_params fromSde(const manifold::sde::SdePlanet& s)
 {
-    return {t.seed, t.baseHeight, t.amplitude, t.frequency, t.octaves};
+    return {{s.center.x, s.center.y, s.center.z}, s.radius, s.amplitude, s.frequency, s.octaves, s.seed};
 }
 
 // mf_carve_data() promises GPU-uploadable data, so the two layouts must agree.
@@ -29,10 +32,16 @@ static_assert(sizeof(mf_carve) == sizeof(manifold::sde::SdeCarve));
 static_assert(sizeof(mf_carve) == 16);
 
 // Comparisons are written so NaNs fail.
-bool isValid(const mf_terrain_params& p)
+bool isFinite(float v)
 {
-    return p.frequency > 0.0f && p.amplitude >= 0.0f && p.base_height == p.base_height
-        && p.octaves >= 1 && p.octaves <= 16;
+    return v - v == 0.0f;
+}
+
+bool isValid(const mf_planet_params& p)
+{
+    return isFinite(p.center[0]) && isFinite(p.center[1]) && isFinite(p.center[2]) && p.radius > 0.0f
+        && isFinite(p.radius) && p.amplitude >= 0.0f && isFinite(p.amplitude) && p.frequency > 0.0f
+        && isFinite(p.frequency) && p.octaves >= 1 && p.octaves <= 16;
 }
 
 bool isValid(const mf_carve& c)
@@ -41,11 +50,10 @@ bool isValid(const mf_carve& c)
         && c.center[2] == c.center[2];
 }
 
-float evalSde(const mf_context& ctx, float x, float y, float z)
+float evalSde(const mf_context& ctx, float3 p)
 {
     using namespace manifold::sde;
-    const float3 p(x, y, z);
-    float d = sdeTerrain(ctx.terrain, p);
+    float d = sdePlanet(ctx.planet, p);
     for (const mf_carve& c : ctx.carves)
         d = sdeApplyCarve(d, p, {float3(c.center[0], c.center[1], c.center[2]), c.radius});
     return d;
@@ -60,23 +68,23 @@ uint32_t mf_api_version(void)
     return MF_API_VERSION;
 }
 
-void mf_default_terrain_params(mf_terrain_params* out_params)
+void mf_default_planet_params(mf_planet_params* out_params)
 {
     if (out_params)
-        *out_params = {1337u, 0.0f, 90.0f, 0.004f, 6u};
+        *out_params = {{0.0f, 0.0f, 0.0f}, 2500.0f, 90.0f, 0.004f, 6u, 1337u};
 }
 
-mf_result mf_create(const mf_terrain_params* params, mf_context** out_ctx)
+mf_result mf_create(const mf_planet_params* params, mf_context** out_ctx)
 {
     if (!out_ctx)
         return MF_ERROR_INVALID_ARGUMENT;
     *out_ctx = nullptr;
 
-    mf_terrain_params p;
+    mf_planet_params p;
     if (params)
         p = *params;
     else
-        mf_default_terrain_params(&p);
+        mf_default_planet_params(&p);
     if (!isValid(p))
         return MF_ERROR_INVALID_ARGUMENT;
 
@@ -92,30 +100,25 @@ void mf_destroy(mf_context* ctx)
     delete ctx;
 }
 
-mf_result mf_get_terrain_params(const mf_context* ctx, mf_terrain_params* out_params)
+mf_result mf_get_planet_params(const mf_context* ctx, mf_planet_params* out_params)
 {
     if (!ctx || !out_params)
         return MF_ERROR_INVALID_ARGUMENT;
-    *out_params = fromSde(ctx->terrain);
+    *out_params = fromSde(ctx->planet);
     return MF_OK;
 }
 
-mf_result mf_set_terrain_params(mf_context* ctx, const mf_terrain_params* params)
+mf_result mf_set_planet_params(mf_context* ctx, const mf_planet_params* params)
 {
     if (!ctx || !params || !isValid(*params))
         return MF_ERROR_INVALID_ARGUMENT;
-    ctx->terrain = toSde(*params);
+    ctx->planet = toSde(*params);
     return MF_OK;
-}
-
-float mf_terrain_height(const mf_context* ctx, float x, float z)
-{
-    return manifold::sde::sdeTerrainHeight(ctx->terrain, x, z);
 }
 
 float mf_sde_eval(const mf_context* ctx, float x, float y, float z)
 {
-    return evalSde(*ctx, x, y, z);
+    return evalSde(*ctx, float3(x, y, z));
 }
 
 mf_result mf_sde_eval_batch(const mf_context* ctx, const float* positions_xyz, uint32_t count,
@@ -125,9 +128,34 @@ mf_result mf_sde_eval_batch(const mf_context* ctx, const float* positions_xyz, u
         return MF_ERROR_INVALID_ARGUMENT;
     for (uint32_t i = 0; i < count; ++i) {
         const float* p = positions_xyz + 3 * static_cast<size_t>(i);
-        out_distances[i] = evalSde(*ctx, p[0], p[1], p[2]);
+        out_distances[i] = evalSde(*ctx, float3(p[0], p[1], p[2]));
     }
     return MF_OK;
+}
+
+uint32_t mf_raycast(const mf_context* ctx, const float origin[3], const float dir[3], float max_distance,
+                    float* out_distance)
+{
+    using namespace manifold::sde;
+    if (!ctx || !origin || !dir || !out_distance || !(max_distance >= 0.0f))
+        return 0;
+    const float3 o(origin[0], origin[1], origin[2]);
+    float3 d(dir[0], dir[1], dir[2]);
+    const float len = length(d);
+    if (!(len > 0.0f) || !isFinite(len))
+        return 0;
+    d = d * (1.0f / len);
+
+    float t = 0.0f;
+    for (int i = 0; i < 1024 && t <= max_distance; ++i) {
+        const float dist = evalSde(*ctx, o + d * t);
+        if (dist < sdeHitThreshold(t)) {
+            *out_distance = t;
+            return 1;
+        }
+        t += dist;
+    }
+    return 0;
 }
 
 mf_result mf_carve_add(mf_context* ctx, const mf_carve* carve)

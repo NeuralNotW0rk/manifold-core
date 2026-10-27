@@ -18,26 +18,104 @@ int failures = 0;
         }                                                                     \
     } while (0)
 
+struct Vec3 {
+    float x, y, z;
+};
+
+Vec3 operator+(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Vec3 operator*(Vec3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+Vec3 normalize(Vec3 v) { return v * (1.0f / std::sqrt(v.x * v.x + v.y * v.y + v.z * v.z)); }
+
+float sde(const mf_context* ctx, Vec3 p) { return mf_sde_eval(ctx, p.x, p.y, p.z); }
+
+// Deterministic so failures reproduce.
+struct Rng {
+    uint32_t state = 12345u;
+    float next() // [0, 1)
+    {
+        state = state * 1664525u + 1013904223u;
+        return static_cast<float>(state >> 8) / 16777216.0f;
+    }
+    float signedNext() { return next() * 2.0f - 1.0f; }
+    Vec3 direction()
+    {
+        for (;;) {
+            const Vec3 v{signedNext(), signedNext(), signedNext()};
+            const float len2 = v.x * v.x + v.y * v.y + v.z * v.z;
+            if (len2 > 0.01f && len2 <= 1.0f)
+                return v * (1.0f / std::sqrt(len2));
+        }
+    }
+};
+
+// Surface point straight above the planet centre in direction up, found by
+// casting down from beyond the highest peaks.
+bool surfacePoint(const mf_context* ctx, Vec3 up, Vec3& out)
+{
+    mf_planet_params planet;
+    mf_get_planet_params(ctx, &planet);
+    const Vec3 center{planet.center[0], planet.center[1], planet.center[2]};
+    const Vec3 origin = center + up * (planet.radius + planet.amplitude + 100.0f);
+    const Vec3 down = up * -1.0f;
+    float t = 0.0f;
+    if (!mf_raycast(ctx, &origin.x, &down.x, 1000.0f, &t))
+        return false;
+    out = origin + down * t;
+    return true;
+}
+
 void testSurface(const mf_context* ctx)
 {
-    const float h = mf_terrain_height(ctx, 10.0f, -25.0f);
-    EXPECT(mf_sde_eval(ctx, 10.0f, h + 5.0f, -25.0f) > 0.0f);
-    EXPECT(mf_sde_eval(ctx, 10.0f, h - 5.0f, -25.0f) < 0.0f);
-    EXPECT(std::fabs(mf_sde_eval(ctx, 10.0f, h, -25.0f)) < 1e-3f);
+    Rng rng;
+    for (int i = 0; i < 8; ++i) {
+        const Vec3 up = rng.direction();
+        Vec3 p;
+        EXPECT(surfacePoint(ctx, up, p));
+        EXPECT(std::fabs(sde(ctx, p)) < 0.1f);
+        EXPECT(sde(ctx, p + up * 5.0f) > 0.0f);
+        EXPECT(sde(ctx, p + up * -5.0f) < 0.0f);
+    }
+}
+
+// The SDE promises the surface is never nearer than |sde(p)|: raymarching and
+// any culling built on the SDE depend on it. Probe random points in and around
+// the terrain shell and check nothing inside that ball has the opposite sign.
+void testConservative(const mf_context* ctx)
+{
+    mf_planet_params planet;
+    mf_get_planet_params(ctx, &planet);
+    const Vec3 center{planet.center[0], planet.center[1], planet.center[2]};
+
+    Rng rng;
+    int violations = 0;
+    for (int i = 0; i < 2000; ++i) {
+        const float r = planet.radius - 100.0f + rng.next() * (planet.amplitude + 300.0f);
+        const Vec3 p = center + rng.direction() * r;
+        const float d = sde(ctx, p);
+        for (int j = 0; j < 16; ++j) {
+            const Vec3 q = p + rng.direction() * (std::fabs(d) * 0.999f * rng.next());
+            const float dq = sde(ctx, q);
+            if ((d > 0.0f && dq < 0.0f) || (d < 0.0f && dq > 0.0f))
+                ++violations;
+        }
+    }
+    if (violations)
+        std::printf("conservative-bound violations: %d\n", violations);
+    EXPECT(violations == 0);
 }
 
 void testDeterminism(const mf_context* ctx)
 {
     mf_context* twin = nullptr;
     EXPECT(mf_create(nullptr, &twin) == MF_OK);
-    EXPECT(mf_terrain_height(twin, 123.4f, 567.8f) == mf_terrain_height(ctx, 123.4f, 567.8f));
-    EXPECT(mf_terrain_height(twin, -9000.0f, 42.0f) == mf_terrain_height(ctx, -9000.0f, 42.0f));
+    EXPECT(mf_sde_eval(twin, 123.4f, 2560.0f, 567.8f) == mf_sde_eval(ctx, 123.4f, 2560.0f, 567.8f));
+    EXPECT(mf_sde_eval(twin, -2000.0f, 42.0f, 1600.0f) == mf_sde_eval(ctx, -2000.0f, 42.0f, 1600.0f));
     mf_destroy(twin);
 }
 
 void testBatchMatchesSingle(const mf_context* ctx)
 {
-    const float positions[] = {0.0f, 0.0f, 0.0f, 50.0f, 100.0f, -50.0f, -300.0f, -20.0f, 800.0f};
+    const float positions[] = {0.0f, 2550.0f, 0.0f, 50.0f, 100.0f, -2600.0f, -3000.0f, -20.0f, 800.0f};
     float distances[3] = {};
     EXPECT(mf_sde_eval_batch(ctx, positions, 3, distances) == MF_OK);
     for (int i = 0; i < 3; ++i) {
@@ -47,42 +125,85 @@ void testBatchMatchesSingle(const mf_context* ctx)
     EXPECT(mf_sde_eval_batch(ctx, nullptr, 3, distances) == MF_ERROR_INVALID_ARGUMENT);
 }
 
+void testRaycast(const mf_context* ctx)
+{
+    const float outside[3] = {0.0f, 4000.0f, 0.0f};
+    const float away[3] = {0.0f, 1.0f, 0.0f};
+    const float toward[3] = {0.0f, -2.0f, 0.0f}; // not unit length on purpose
+    const float zero[3] = {0.0f, 0.0f, 0.0f};
+    float t = -1.0f;
+    EXPECT(mf_raycast(ctx, outside, away, 10000.0f, &t) == 0);
+    EXPECT(t == -1.0f);
+    EXPECT(mf_raycast(ctx, outside, toward, 100.0f, &t) == 0); // surface is beyond max_distance
+    EXPECT(mf_raycast(ctx, outside, toward, 10000.0f, &t) == 1);
+    EXPECT(t > 4000.0f - 2500.0f - 90.0f - 1.0f && t < 4000.0f - 2500.0f + 1.0f);
+    EXPECT(mf_raycast(ctx, outside, zero, 10000.0f, &t) == 0);
+
+    const float inside[3] = {0.0f, 100.0f, 0.0f};
+    EXPECT(mf_raycast(ctx, inside, away, 10.0f, &t) == 1);
+    EXPECT(t == 0.0f);
+}
+
 void testCarves(mf_context* ctx)
 {
-    const float h = mf_terrain_height(ctx, 10.0f, -25.0f);
-    const float farBefore = mf_sde_eval(ctx, 500.0f, h, 500.0f);
-    const mf_carve carve = {{10.0f, h - 5.0f, -25.0f}, 8.0f};
+    const Vec3 up = normalize({0.3f, 1.0f, -0.2f});
+    Vec3 p;
+    EXPECT(surfacePoint(ctx, up, p));
+    const Vec3 far = p + up * -2000.0f + Vec3{2000.0f, 0.0f, 0.0f};
+    const float farBefore = sde(ctx, far);
+    const Vec3 above = p + up * 50.0f;
+    const Vec3 down = up * -1.0f;
+    float depthBefore = 0.0f;
+    EXPECT(mf_raycast(ctx, &above.x, &down.x, 200.0f, &depthBefore));
+
+    const Vec3 c = p + up * -5.0f;
+    const mf_carve carve = {{c.x, c.y, c.z}, 8.0f};
     EXPECT(mf_carve_add(ctx, &carve) == MF_OK);
     EXPECT(mf_carve_count(ctx) == 1);
     EXPECT(mf_carve_data(ctx)[0].radius == 8.0f);
     // At the centre of a buried carve the hole wins outright: distance == radius.
-    EXPECT(mf_sde_eval(ctx, 10.0f, h - 5.0f, -25.0f) == 8.0f);
+    EXPECT(sde(ctx, c) == 8.0f);
     // Carves are local; far from one the terrain is untouched.
-    EXPECT(mf_sde_eval(ctx, 500.0f, h, 500.0f) == farBefore);
+    EXPECT(sde(ctx, far) == farBefore);
+    // A ray down the carve's axis now reaches the bottom of the hole, 13 m down.
+    float depthAfter = 0.0f;
+    EXPECT(mf_raycast(ctx, &above.x, &down.x, 200.0f, &depthAfter));
+    EXPECT(depthAfter > depthBefore + 12.0f);
 
     const mf_carve bad = {{0.0f, 0.0f, 0.0f}, -1.0f};
     EXPECT(mf_carve_add(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
 
     mf_carve_clear(ctx);
     EXPECT(mf_carve_count(ctx) == 0);
-    EXPECT(mf_sde_eval(ctx, 10.0f, h - 5.0f, -25.0f) < 0.0f);
+    EXPECT(sde(ctx, c) < 0.0f);
 }
 
 void testParams(mf_context* ctx)
 {
-    mf_terrain_params p;
-    EXPECT(mf_get_terrain_params(ctx, &p) == MF_OK);
-    const float before = mf_terrain_height(ctx, 77.0f, 77.0f);
+    mf_planet_params p;
+    EXPECT(mf_get_planet_params(ctx, &p) == MF_OK);
+    EXPECT(p.radius == 2500.0f);
+    const float before = mf_sde_eval(ctx, 0.0f, 2540.0f, 0.0f);
 
     p.seed += 1;
-    EXPECT(mf_set_terrain_params(ctx, &p) == MF_OK);
-    EXPECT(mf_terrain_height(ctx, 77.0f, 77.0f) != before);
+    EXPECT(mf_set_planet_params(ctx, &p) == MF_OK);
+    EXPECT(mf_sde_eval(ctx, 0.0f, 2540.0f, 0.0f) != before);
 
-    p.octaves = 0;
-    EXPECT(mf_set_terrain_params(ctx, &p) == MF_ERROR_INVALID_ARGUMENT);
-    p.octaves = 4;
-    p.frequency = NAN;
-    EXPECT(mf_set_terrain_params(ctx, &p) == MF_ERROR_INVALID_ARGUMENT);
+    mf_planet_params bad = p;
+    bad.octaves = 0;
+    EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = p;
+    bad.frequency = NAN;
+    EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = p;
+    bad.radius = 0.0f;
+    EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = p;
+    bad.center[1] = INFINITY;
+    EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+
+    p.seed -= 1;
+    EXPECT(mf_set_planet_params(ctx, &p) == MF_OK);
 }
 
 } // namespace
@@ -99,8 +220,10 @@ int main()
         return 1;
 
     testSurface(ctx);
+    testConservative(ctx);
     testDeterminism(ctx);
     testBatchMatchesSingle(ctx);
+    testRaycast(ctx);
     testCarves(ctx);
     testParams(ctx);
     mf_destroy(ctx);

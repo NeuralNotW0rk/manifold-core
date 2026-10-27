@@ -3,8 +3,8 @@
 
 uint32_t mf_c_abi_check(void)
 {
-    mf_terrain_params params;
-    mf_default_terrain_params(&params);
+    mf_planet_params params;
+    mf_default_planet_params(&params);
     (void)params;
     return MF_API_VERSION;
 }

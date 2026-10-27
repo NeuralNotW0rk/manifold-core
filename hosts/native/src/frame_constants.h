@@ -20,16 +20,16 @@ struct FrameConstants {
     uint32_t carveCount;
     uint32_t carvePadding;
 
-    // SdeTerrain (manifold/shared/sde_terrain.h)
-    uint32_t seed;
-    float baseHeight;
+    // SdePlanet (manifold/shared/sde_terrain.h)
+    float planetCenter[3];
+    float radius;
     float amplitude;
     float frequency;
     uint32_t octaves;
-    float padding[3]; // std140 rounds the nested struct up to 16 bytes
+    uint32_t seed;
 };
 
 static_assert(offsetof(FrameConstants, carves) == 64, "FrameConstants layout must match raymarch.slang");
-static_assert(offsetof(FrameConstants, seed) == 80, "FrameConstants layout must match raymarch.slang");
+static_assert(offsetof(FrameConstants, planetCenter) == 80, "FrameConstants layout must match raymarch.slang");
 static_assert(sizeof(FrameConstants) == 112, "FrameConstants layout must match raymarch.slang");
 static_assert(sizeof(FrameConstants) <= 128, "Vulkan only guarantees 128 bytes of push constants");
