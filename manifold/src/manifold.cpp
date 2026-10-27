@@ -4,17 +4,44 @@
 
 #include "sde/sde_cpu.h"
 
+#include <algorithm>
+#include <bit>
+#include <cmath>
 #include <new>
+#include <utility>
 #include <vector>
-
-struct mf_context {
-    manifold::sde::SdePlanet planet;
-    std::vector<mf_carve> carves;
-};
 
 namespace {
 
 using manifold::sde::float3;
+using manifold::sde::SdeCarve;
+using manifold::sde::SdeCarveCell;
+
+// Storage behind mf_carve_grid and SdeCarveGrid; see sde_terrain.h for the scheme.
+struct CarveGrid {
+    std::vector<SdeCarveCell> cells{SdeCarveCell{0, 0}};
+    std::vector<SdeCarve> carves;
+    uint32_t globalCount = 0;
+
+    manifold::sde::SdeCarveGrid view() const
+    {
+        // The shared code takes non-const pointers because Slang has no const
+        // pointers; it only reads through them.
+        return {const_cast<SdeCarveCell*>(cells.data()), const_cast<SdeCarve*>(carves.data()),
+                static_cast<uint32_t>(cells.size() - 1), globalCount,
+                static_cast<uint32_t>(carves.size()) - globalCount};
+    }
+};
+
+} // namespace
+
+struct mf_context {
+    manifold::sde::SdePlanet planet;
+    std::vector<mf_carve> carves;
+    CarveGrid grid;
+};
+
+namespace {
 
 manifold::sde::SdePlanet toSde(const mf_planet_params& p)
 {
@@ -27,9 +54,92 @@ mf_planet_params fromSde(const manifold::sde::SdePlanet& s)
     return {{s.center.x, s.center.y, s.center.z}, s.radius, s.amplitude, s.frequency, s.octaves, s.seed};
 }
 
-// mf_carve_data() promises GPU-uploadable data, so the two layouts must agree.
-static_assert(sizeof(mf_carve) == sizeof(manifold::sde::SdeCarve));
+// The carve grid is uploaded to the GPU as-is, so the C and shared layouts must agree.
+static_assert(sizeof(mf_carve) == sizeof(SdeCarve));
 static_assert(sizeof(mf_carve) == 16);
+static_assert(sizeof(mf_carve_cell) == sizeof(SdeCarveCell));
+static_assert(sizeof(mf_carve_cell) == 8);
+
+// Carves spanning more cells than this go in the global list instead of
+// being copied into every cell.
+constexpr uint32_t kMaxCellsPerCarve = 512;
+// Beyond these the cell range isn't even computed (it could overflow int).
+constexpr float kMaxListedReach = 1000.0f;
+constexpr float kMaxListedCoord = 1.0e7f;
+
+SdeCarve toSde(const mf_carve& c)
+{
+    return {float3(c.center[0], c.center[1], c.center[2]), c.radius};
+}
+
+CarveGrid buildCarveGrid(const std::vector<mf_carve>& carves)
+{
+    using namespace manifold::sde;
+    struct Range {
+        int lo[3], hi[3];
+    };
+    std::vector<Range> ranges(carves.size());
+    std::vector<uint32_t> global;
+    size_t listed = 0;
+    for (size_t i = 0; i < carves.size(); ++i) {
+        const mf_carve& c = carves[i];
+        const float reach = c.radius + kSdeCarveMargin;
+        Range& r = ranges[i];
+        uint64_t cellCount = UINT64_MAX;
+        const bool nearOrigin = std::fabs(c.center[0]) < kMaxListedCoord && std::fabs(c.center[1]) < kMaxListedCoord
+                             && std::fabs(c.center[2]) < kMaxListedCoord;
+        if (reach < kMaxListedReach && nearOrigin) {
+            cellCount = 1;
+            for (int a = 0; a < 3; ++a) {
+                r.lo[a] = sdeCarveCellCoord(c.center[a] - reach);
+                r.hi[a] = sdeCarveCellCoord(c.center[a] + reach);
+                cellCount *= static_cast<uint64_t>(r.hi[a] - r.lo[a] + 1);
+            }
+        }
+        if (cellCount > kMaxCellsPerCarve)
+            global.push_back(static_cast<uint32_t>(i));
+        else
+            listed += cellCount;
+    }
+
+    // About two slots per listed cell keeps collisions rare.
+    const uint32_t slotCount = std::bit_ceil(static_cast<uint32_t>(std::max<size_t>(1, listed * 2)));
+    const uint32_t mask = slotCount - 1;
+
+    // (slot, carve) pairs, sorted and deduplicated so a carve whose cells
+    // collide is listed once per slot.
+    std::vector<std::pair<uint32_t, uint32_t>> entries;
+    entries.reserve(listed);
+    std::vector<bool> isGlobal(carves.size(), false);
+    for (uint32_t i : global)
+        isGlobal[i] = true;
+    for (size_t i = 0; i < carves.size(); ++i) {
+        if (isGlobal[i])
+            continue;
+        const Range& r = ranges[i];
+        for (int x = r.lo[0]; x <= r.hi[0]; ++x)
+            for (int y = r.lo[1]; y <= r.hi[1]; ++y)
+                for (int z = r.lo[2]; z <= r.hi[2]; ++z)
+                    entries.emplace_back(sdeCarveSlot(x, y, z, mask), static_cast<uint32_t>(i));
+    }
+    std::sort(entries.begin(), entries.end());
+    entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
+
+    CarveGrid grid;
+    grid.cells.assign(slotCount, SdeCarveCell{0, 0});
+    grid.carves.reserve(global.size() + entries.size());
+    for (uint32_t i : global)
+        grid.carves.push_back(toSde(carves[i]));
+    grid.globalCount = static_cast<uint32_t>(global.size());
+    for (const auto& [slot, carve] : entries) {
+        SdeCarveCell& cell = grid.cells[slot];
+        if (cell.count == 0)
+            cell.offset = static_cast<uint32_t>(grid.carves.size());
+        ++cell.count;
+        grid.carves.push_back(toSde(carves[carve]));
+    }
+    return grid;
+}
 
 // Comparisons are written so NaNs fail.
 bool isFinite(float v)
@@ -46,17 +156,14 @@ bool isValid(const mf_planet_params& p)
 
 bool isValid(const mf_carve& c)
 {
-    return c.radius > 0.0f && c.center[0] == c.center[0] && c.center[1] == c.center[1]
-        && c.center[2] == c.center[2];
+    return c.radius > 0.0f && isFinite(c.radius) && isFinite(c.center[0]) && isFinite(c.center[1])
+        && isFinite(c.center[2]);
 }
 
 float evalSde(const mf_context& ctx, float3 p)
 {
     using namespace manifold::sde;
-    float d = sdePlanet(ctx.planet, p);
-    for (const mf_carve& c : ctx.carves)
-        d = sdeApplyCarve(d, p, {float3(c.center[0], c.center[1], c.center[2]), c.radius});
-    return d;
+    return sdeApplyCarveGrid(sdePlanet(ctx.planet, p), p, ctx.grid.view());
 }
 
 } // namespace
@@ -164,6 +271,12 @@ mf_result mf_carve_add(mf_context* ctx, const mf_carve* carve)
         return MF_ERROR_INVALID_ARGUMENT;
     try {
         ctx->carves.push_back(*carve);
+        try {
+            ctx->grid = buildCarveGrid(ctx->carves);
+        } catch (const std::bad_alloc&) {
+            ctx->carves.pop_back(); // keep carves and grid in step
+            throw;
+        }
     } catch (const std::bad_alloc&) {
         return MF_ERROR_OUT_OF_MEMORY;
     }
@@ -172,8 +285,10 @@ mf_result mf_carve_add(mf_context* ctx, const mf_carve* carve)
 
 void mf_carve_clear(mf_context* ctx)
 {
-    if (ctx)
+    if (ctx) {
         ctx->carves.clear();
+        ctx->grid = CarveGrid{};
+    }
 }
 
 uint32_t mf_carve_count(const mf_context* ctx)
@@ -184,6 +299,17 @@ uint32_t mf_carve_count(const mf_context* ctx)
 const mf_carve* mf_carve_data(const mf_context* ctx)
 {
     return ctx ? ctx->carves.data() : nullptr;
+}
+
+mf_result mf_get_carve_grid(const mf_context* ctx, mf_carve_grid* out_grid)
+{
+    if (!ctx || !out_grid)
+        return MF_ERROR_INVALID_ARGUMENT;
+    const CarveGrid& g = ctx->grid;
+    *out_grid = {reinterpret_cast<const mf_carve_cell*>(g.cells.data()),
+                 reinterpret_cast<const mf_carve*>(g.carves.data()), static_cast<uint32_t>(g.cells.size()),
+                 static_cast<uint32_t>(g.carves.size()), g.globalCount};
+    return MF_OK;
 }
 
 } // extern "C"

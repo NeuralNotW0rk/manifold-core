@@ -3,7 +3,8 @@
 // CPU collides with.
 //
 // Stay inside the subset both languages accept:
-//   - types: float, int, uint, float3, and structs of those
+//   - types: float, int, uint, float3, structs of those, and pointers to
+//     shared structs (buffer device addresses on the GPU)
 //   - no swizzles; write float3(a, b, c) instead
 //   - `f` suffix on every float literal
 //   - declare functions SDE_FN; use only intrinsics sde_cpu.h provides
@@ -123,16 +124,79 @@ SDE_FN float sdeSubtract(float d, float carved)
 }
 
 // Mirrors mf_carve in manifold.h. 16 bytes with no padding, so an array of
-// mf_carve uploads as-is to a StructuredBuffer<SdeCarve>.
+// mf_carve uploads to the GPU as-is.
 struct SdeCarve
 {
     float3 center;
     float radius;
 };
 
-// Callers loop over their own carve storage (std::vector on the CPU, a storage
-// buffer on the GPU) and fold each carve in with this.
 SDE_FN float sdeApplyCarve(float d, float3 p, SdeCarve c)
 {
     return sdeSubtract(d, sdeSphere(p, c.center, c.radius));
+}
+
+// Carves are looked up through a spatial hash grid so each evaluation tests
+// only the carves near p. A carve is listed in every cell its sphere, padded by
+// kSdeCarveMargin, overlaps. Cells hash into a power-of-two table without
+// storing keys; cells that collide share a list, which only adds tests.
+// Carves too big to list cell by cell are "global" and always tested.
+// The cell size is a power of two so p / size is exact and CPU and GPU agree
+// on every cell.
+static const float kSdeCarveCellSize = 16.0f;
+static const float kSdeCarveMargin = 1.0f;
+
+// Mirrors mf_carve_cell in manifold.h.
+struct SdeCarveCell
+{
+    uint offset; // into SdeCarveGrid.carves
+    uint count;
+};
+
+// Mirrors the data mf_get_carve_grid returns. On the GPU the pointers are
+// buffer device addresses.
+struct SdeCarveGrid
+{
+    SdeCarveCell* cells; // cellMask + 1 entries
+    SdeCarve* carves;    // globalCount global carves, then every cell's list
+    uint cellMask;
+    uint globalCount;
+    uint listedCount; // carves in cell lists, duplicates included
+};
+
+SDE_FN int sdeCarveCellCoord(float x)
+{
+    return int(floor(x * (1.0f / kSdeCarveCellSize)));
+}
+
+SDE_FN uint sdeCarveSlot(int ix, int iy, int iz, uint cellMask)
+{
+    return sdeHash(uint(ix) * 0x9e3779b1u ^ uint(iy) * 0x85ebca77u ^ uint(iz) * 0xc2b2ae3du) & cellMask;
+}
+
+// The carved field: d with every carve that can reach p subtracted.
+SDE_FN float sdeApplyCarveGrid(float d, float3 p, SdeCarveGrid grid)
+{
+    for (uint i = 0u; i < grid.globalCount; i++)
+        d = sdeApplyCarve(d, p, grid.carves[i]);
+    if (grid.listedCount == 0u)
+        return d;
+
+    int ix = sdeCarveCellCoord(p.x);
+    int iy = sdeCarveCellCoord(p.y);
+    int iz = sdeCarveCellCoord(p.z);
+    SdeCarveCell cell = grid.cells[sdeCarveSlot(ix, iy, iz, grid.cellMask)];
+    for (uint j = 0u; j < cell.count; j++)
+        d = sdeApplyCarve(d, p, grid.carves[cell.offset + j]);
+
+    // In air, unlisted carves can't matter: p is outside their spheres. In rock,
+    // an unlisted carve's wall may be nearer than the terrain says. Its padded
+    // sphere misses this cell, so that wall is at least the margin plus p's
+    // distance to the cell faces away; capping depth there keeps d conservative.
+    float lx = p.x - float(ix) * kSdeCarveCellSize;
+    float ly = p.y - float(iy) * kSdeCarveCellSize;
+    float lz = p.z - float(iz) * kSdeCarveCellSize;
+    float toFace = min(min(min(lx, kSdeCarveCellSize - lx), min(ly, kSdeCarveCellSize - ly)),
+                       min(lz, kSdeCarveCellSize - lz));
+    return max(d, -(kSdeCarveMargin + toFace));
 }

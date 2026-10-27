@@ -15,10 +15,13 @@ struct FrameConstants {
     float cameraUp[3];
     uint32_t maxSteps;
 
-    // Filled in by Renderer::drawFrame from the carves it uploads.
-    uint64_t carves; // VkDeviceAddress of SdeCarve[carveCount]
-    uint32_t carveCount;
-    uint32_t carvePadding;
+    // SdeCarveGrid, filled in by Renderer::drawFrame from the buffers it uploads.
+    uint64_t carveCells; // VkDeviceAddress of SdeCarveCell[cellMask + 1]
+    uint64_t carves;     // VkDeviceAddress of SdeCarve[globalCount + listedCount]
+    uint32_t cellMask;
+    uint32_t globalCount;
+    uint32_t listedCount;
+    uint32_t carveGridPadding; // std140 rounds the nested struct up to 32 bytes
 
     // SdePlanet (manifold/shared/sde_terrain.h)
     float planetCenter[3];
@@ -29,7 +32,7 @@ struct FrameConstants {
     uint32_t seed;
 };
 
-static_assert(offsetof(FrameConstants, carves) == 64, "FrameConstants layout must match raymarch.slang");
-static_assert(offsetof(FrameConstants, planetCenter) == 80, "FrameConstants layout must match raymarch.slang");
-static_assert(sizeof(FrameConstants) == 112, "FrameConstants layout must match raymarch.slang");
+static_assert(offsetof(FrameConstants, carveCells) == 64, "FrameConstants layout must match raymarch.slang");
+static_assert(offsetof(FrameConstants, planetCenter) == 96, "FrameConstants layout must match raymarch.slang");
+static_assert(sizeof(FrameConstants) == 128, "FrameConstants layout must match raymarch.slang");
 static_assert(sizeof(FrameConstants) <= 128, "Vulkan only guarantees 128 bytes of push constants");

@@ -55,6 +55,24 @@ typedef struct mf_carve {
     float radius;
 } mf_carve;
 
+/* One slot of the carve grid's hash table. Mirrors SdeCarveCell. */
+typedef struct mf_carve_cell {
+    uint32_t offset; /* into mf_carve_grid.carves */
+    uint32_t count;
+} mf_carve_cell;
+
+/* Spatial hash grid over the carves, so each SDE evaluation only tests carves
+ * near the point. Hosts upload both arrays as they are and evaluate with
+ * sdeApplyCarveGrid from manifold/shared/sde_terrain.h; they never need to
+ * decode the layout themselves. */
+typedef struct mf_carve_grid {
+    const mf_carve_cell* cells; /* cell_count slots */
+    const mf_carve* carves;     /* global_count global carves, then each slot's list */
+    uint32_t cell_count;        /* power of two, at least 1 */
+    uint32_t carve_count;       /* entries in carves, duplicates included */
+    uint32_t global_count;      /* carves too large to list per cell, always tested */
+} mf_carve_grid;
+
 MF_API uint32_t mf_api_version(void);
 MF_API void mf_default_planet_params(mf_planet_params* out_params);
 
@@ -84,9 +102,12 @@ MF_API mf_result mf_sde_eval_batch(const mf_context* ctx, const float* positions
 MF_API mf_result mf_carve_add(mf_context* ctx, const mf_carve* carve);
 MF_API void mf_carve_clear(mf_context* ctx);
 MF_API uint32_t mf_carve_count(const mf_context* ctx);
-/* Tightly packed array of mf_carve_count() carves, ready to upload to a GPU
- * buffer. Valid until the next mf_carve_add or mf_carve_clear. */
+/* Tightly packed array of mf_carve_count() carves, in the order they were
+ * added. Valid until the next mf_carve_add or mf_carve_clear. */
 MF_API const mf_carve* mf_carve_data(const mf_context* ctx);
+/* The carve grid, ready to upload to GPU buffers. Rebuilt by every
+ * mf_carve_add and mf_carve_clear; the pointers are valid until the next one. */
+MF_API mf_result mf_get_carve_grid(const mf_context* ctx, mf_carve_grid* out_grid);
 
 #ifdef __cplusplus
 }

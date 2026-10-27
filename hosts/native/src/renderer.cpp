@@ -101,7 +101,8 @@ Renderer::~Renderer()
     if (device_) {
         vkDeviceWaitIdle(device_);
         for (Frame& f : frames_) {
-            destroyCarves(f);
+            destroy(f.carveCells);
+            destroy(f.carves);
             vkDestroyFence(device_, f.inFlight, nullptr);
             vkDestroySemaphore(device_, f.imageAcquired, nullptr);
             vkDestroyCommandPool(device_, f.pool, nullptr);
@@ -443,21 +444,29 @@ void Renderer::createFrames()
     }
 }
 
-void Renderer::reserveCarves(Frame& f, uint32_t count)
+// Copies data into b, growing it first if needed, and returns its device address.
+VkDeviceAddress Renderer::upload(UploadBuffer& b, const void* data, VkDeviceSize bytes)
 {
-    if (count <= f.carveCapacity)
-        return;
-    destroyCarves(f);
-    const uint32_t capacity = std::max(64u, std::bit_ceil(count));
+    if (bytes == 0)
+        return 0;
+    if (bytes > b.capacity) {
+        destroy(b);
+        createUploadBuffer(b, std::max<VkDeviceSize>(4096, std::bit_ceil(bytes)));
+    }
+    std::memcpy(b.mapped, data, bytes);
+    return b.address;
+}
 
+void Renderer::createUploadBuffer(UploadBuffer& b, VkDeviceSize capacity)
+{
     VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bufferInfo.size = static_cast<VkDeviceSize>(capacity) * sizeof(mf_carve);
+    bufferInfo.size = capacity;
     bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
     bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    VK_CHECK(vkCreateBuffer(device_, &bufferInfo, nullptr, &f.carveBuffer));
+    VK_CHECK(vkCreateBuffer(device_, &bufferInfo, nullptr, &b.buffer));
 
     VkMemoryRequirements reqs;
-    vkGetBufferMemoryRequirements(device_, f.carveBuffer, &reqs);
+    vkGetBufferMemoryRequirements(device_, b.buffer, &reqs);
     VkPhysicalDeviceMemoryProperties memProps;
     vkGetPhysicalDeviceMemoryProperties(physicalDevice_, &memProps);
     constexpr VkMemoryPropertyFlags wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
@@ -469,7 +478,7 @@ void Renderer::reserveCarves(Frame& f, uint32_t count)
         }
     }
     if (memoryType == UINT32_MAX)
-        throw std::runtime_error("No host-visible coherent memory for the carve buffer");
+        throw std::runtime_error("No host-visible coherent memory for an upload buffer");
 
     VkMemoryAllocateFlagsInfo flagsInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
     flagsInfo.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
@@ -477,28 +486,24 @@ void Renderer::reserveCarves(Frame& f, uint32_t count)
     allocInfo.pNext = &flagsInfo;
     allocInfo.allocationSize = reqs.size;
     allocInfo.memoryTypeIndex = memoryType;
-    VK_CHECK(vkAllocateMemory(device_, &allocInfo, nullptr, &f.carveMemory));
-    VK_CHECK(vkBindBufferMemory(device_, f.carveBuffer, f.carveMemory, 0));
-    VK_CHECK(vkMapMemory(device_, f.carveMemory, 0, VK_WHOLE_SIZE, 0, &f.carveMapped));
+    VK_CHECK(vkAllocateMemory(device_, &allocInfo, nullptr, &b.memory));
+    VK_CHECK(vkBindBufferMemory(device_, b.buffer, b.memory, 0));
+    VK_CHECK(vkMapMemory(device_, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped));
 
     VkBufferDeviceAddressInfo addressInfo{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
-    addressInfo.buffer = f.carveBuffer;
-    f.carveAddress = vkGetBufferDeviceAddress(device_, &addressInfo);
-    f.carveCapacity = capacity;
+    addressInfo.buffer = b.buffer;
+    b.address = vkGetBufferDeviceAddress(device_, &addressInfo);
+    b.capacity = capacity;
 }
 
-void Renderer::destroyCarves(Frame& f)
+void Renderer::destroy(UploadBuffer& b)
 {
-    vkDestroyBuffer(device_, f.carveBuffer, nullptr);
-    vkFreeMemory(device_, f.carveMemory, nullptr); // implicitly unmaps
-    f.carveBuffer = VK_NULL_HANDLE;
-    f.carveMemory = VK_NULL_HANDLE;
-    f.carveMapped = nullptr;
-    f.carveAddress = 0;
-    f.carveCapacity = 0;
+    vkDestroyBuffer(device_, b.buffer, nullptr);
+    vkFreeMemory(device_, b.memory, nullptr); // implicitly unmaps
+    b = UploadBuffer{};
 }
 
-void Renderer::drawFrame(const FrameConstants& constants, const mf_carve* carves, uint32_t carveCount)
+void Renderer::drawFrame(const FrameConstants& constants, const mf_carve_grid& carveGrid)
 {
     if (swapchainDirty_ && !recreateSwapchain())
         return;
@@ -506,14 +511,14 @@ void Renderer::drawFrame(const FrameConstants& constants, const mf_carve* carves
     Frame& f = frames_[frameIndex_];
     VK_CHECK(vkWaitForFences(device_, 1, &f.inFlight, VK_TRUE, UINT64_MAX));
 
-    // This frame's last submission has finished, so its carve buffer is free to rewrite.
+    // This frame's last submission has finished, so its buffers are free to rewrite.
     FrameConstants frameConstants = constants;
-    if (carveCount > 0) {
-        reserveCarves(f, carveCount);
-        std::memcpy(f.carveMapped, carves, carveCount * sizeof(mf_carve));
-        frameConstants.carves = f.carveAddress;
-    }
-    frameConstants.carveCount = carveCount;
+    frameConstants.carveCells =
+        upload(f.carveCells, carveGrid.cells, carveGrid.cell_count * sizeof(mf_carve_cell));
+    frameConstants.carves = upload(f.carves, carveGrid.carves, carveGrid.carve_count * sizeof(mf_carve));
+    frameConstants.cellMask = carveGrid.cell_count - 1;
+    frameConstants.globalCount = carveGrid.global_count;
+    frameConstants.listedCount = carveGrid.carve_count - carveGrid.global_count;
 
     uint32_t imageIndex = 0;
     const VkResult acquired = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.imageAcquired,

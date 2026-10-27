@@ -22,8 +22,8 @@ public:
     Renderer& operator=(const Renderer&) = delete;
 
     void onResize() { swapchainDirty_ = true; }
-    // carves is mf_carve_data(); the renderer copies it, so it may change after this returns.
-    void drawFrame(const FrameConstants& constants, const mf_carve* carves, uint32_t carveCount);
+    // The renderer copies the grid, so it may change after this returns.
+    void drawFrame(const FrameConstants& constants, const mf_carve_grid& carveGrid);
 
     float aspect() const;
     const char* deviceName() const { return deviceName_.data(); }
@@ -31,19 +31,25 @@ public:
 private:
     static constexpr uint32_t kFramesInFlight = 2;
 
+    // Host-visible buffer the shader reads through its device address.
+    struct UploadBuffer {
+        VkBuffer buffer = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        void* mapped = nullptr;
+        VkDeviceAddress address = 0;
+        VkDeviceSize capacity = 0;
+    };
+
     struct Frame {
         VkCommandPool pool = VK_NULL_HANDLE;
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkSemaphore imageAcquired = VK_NULL_HANDLE;
         VkFence inFlight = VK_NULL_HANDLE;
 
-        // Host-visible copy of the carves, read by the shader through its device address.
-        // One per frame in flight so uploading never races a frame the GPU is still drawing.
-        VkBuffer carveBuffer = VK_NULL_HANDLE;
-        VkDeviceMemory carveMemory = VK_NULL_HANDLE;
-        void* carveMapped = nullptr;
-        VkDeviceAddress carveAddress = 0;
-        uint32_t carveCapacity = 0;
+        // Copies of the carve grid, one set per frame in flight so uploading
+        // never races a frame the GPU is still drawing.
+        UploadBuffer carveCells;
+        UploadBuffer carves;
     };
 
     void createInstance();
@@ -54,8 +60,9 @@ private:
     void destroySwapchainResources();
     void createPipeline(const std::filesystem::path& spirvPath);
     void createFrames();
-    void reserveCarves(Frame& f, uint32_t count);
-    void destroyCarves(Frame& f);
+    VkDeviceAddress upload(UploadBuffer& b, const void* data, VkDeviceSize bytes);
+    void createUploadBuffer(UploadBuffer& b, VkDeviceSize capacity);
+    void destroy(UploadBuffer& b);
     void record(VkCommandBuffer cmd, uint32_t imageIndex, const FrameConstants& constants);
 
     SDL_Window* window_;

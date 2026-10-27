@@ -118,6 +118,18 @@ bool raycast(const mf_context* manifold, Vec3 origin, Vec3 dir, float maxDistanc
     return mf_raycast(manifold, &origin.x, &dir.x, maxDistance, &t) != 0;
 }
 
+// Carves where the ray through a window point hits, if it hits within kPickRange.
+bool carveThrough(const Camera& cam, mf_context* manifold, float aspect, float ndcX, float ndcY)
+{
+    const Vec3 dir = rayThrough(cam, aspect, ndcX, ndcY);
+    float t = 0.0f;
+    if (!raycast(manifold, cam.position, dir, kPickRange, t))
+        return false;
+    const Vec3 hit = cam.position + dir * t;
+    const mf_carve carve = {{hit.x, hit.y, hit.z}, kCarveRadius};
+    return mf_carve_add(manifold, &carve) == MF_OK;
+}
+
 // Puts the camera kSpawnHeight above the ground straight up from the planet centre.
 void spawn(Camera& cam, const mf_context* manifold, const mf_planet_params& planet)
 {
@@ -204,14 +216,8 @@ int run()
                         ndcX = e.button.x / static_cast<float>(w) * 2.0f - 1.0f;
                         ndcY = 1.0f - e.button.y / static_cast<float>(h) * 2.0f;
                     }
-                    const Vec3 dir = rayThrough(cam, renderer.aspect(), ndcX, ndcY);
-                    float t = 0.0f;
-                    if (raycast(manifold, cam.position, dir, kPickRange, t)) {
-                        const Vec3 hit = cam.position + dir * t;
-                        const mf_carve carve = {{hit.x, hit.y, hit.z}, kCarveRadius};
-                        mf_carve_add(manifold, &carve);
-                        SDL_Log("carve %u at (%.1f, %.1f, %.1f)", mf_carve_count(manifold), hit.x, hit.y, hit.z);
-                    }
+                    if (carveThrough(cam, manifold, renderer.aspect(), ndcX, ndcY))
+                        SDL_Log("carve %u", mf_carve_count(manifold));
                 }
                 break;
             case SDL_EVENT_MOUSE_MOTION:
@@ -232,6 +238,12 @@ int run()
                 } else if (e.key.scancode == SDL_SCANCODE_C) {
                     mf_carve_clear(manifold);
                     SDL_Log("carves cleared");
+                } else if (e.key.scancode == SDL_SCANCODE_N) {
+                    // Stress test: scatter 25 carves over the ground on screen.
+                    for (int added = 0, tries = 0; added < 25 && tries < 1000; ++tries)
+                        added += carveThrough(cam, manifold, renderer.aspect(), SDL_randf() * 2.0f - 1.0f,
+                                              SDL_randf() * 2.0f - 1.0f);
+                    SDL_Log("%u carves", mf_carve_count(manifold));
                 }
                 break;
             default:
@@ -254,8 +266,9 @@ int run()
         keepAboveGround(cam, manifold);
 
         const float time = static_cast<float>(now - start) * 1e-9f;
-        renderer.drawFrame(buildFrameConstants(cam, planet, renderer.aspect(), time),
-                           mf_carve_data(manifold), mf_carve_count(manifold));
+        mf_carve_grid carveGrid;
+        mf_get_carve_grid(manifold, &carveGrid);
+        renderer.drawFrame(buildFrameConstants(cam, planet, renderer.aspect(), time), carveGrid);
 
         ++fpsFrames;
         if (now - fpsWindowStart >= 500'000'000) {

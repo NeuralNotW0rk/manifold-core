@@ -1,6 +1,7 @@
 // Exercises Manifold purely through the C ABI, the same way every host does.
 #include "manifold.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 
@@ -149,7 +150,9 @@ void testCarves(mf_context* ctx)
     const Vec3 up = normalize({0.3f, 1.0f, -0.2f});
     Vec3 p;
     EXPECT(surfacePoint(ctx, up, p));
-    const Vec3 far = p + up * -2000.0f + Vec3{2000.0f, 0.0f, 0.0f};
+    Vec3 farGround;
+    EXPECT(surfacePoint(ctx, up * -1.0f, farGround));
+    const Vec3 far = farGround + up * -20.0f; // in the air on the far side
     const float farBefore = sde(ctx, far);
     const Vec3 above = p + up * 50.0f;
     const Vec3 down = up * -1.0f;
@@ -163,7 +166,8 @@ void testCarves(mf_context* ctx)
     EXPECT(mf_carve_data(ctx)[0].radius == 8.0f);
     // At the centre of a buried carve the hole wins outright: distance == radius.
     EXPECT(sde(ctx, c) == 8.0f);
-    // Carves are local; far from one the terrain is untouched.
+    // Carves are local; in the air far from one the field is untouched. (Deep
+    // in rock the carve grid caps depth, so values there do change.)
     EXPECT(sde(ctx, far) == farBefore);
     // A ray down the carve's axis now reaches the bottom of the hole, 13 m down.
     float depthAfter = 0.0f;
@@ -176,6 +180,100 @@ void testCarves(mf_context* ctx)
     mf_carve_clear(ctx);
     EXPECT(mf_carve_count(ctx) == 0);
     EXPECT(sde(ctx, c) < 0.0f);
+}
+
+// The field with every carve applied by brute force, from a carve-free twin.
+float bruteForce(const mf_context* bare, const mf_carve* carves, uint32_t count, Vec3 p)
+{
+    float d = sde(bare, p);
+    for (uint32_t i = 0; i < count; ++i) {
+        const float dx = p.x - carves[i].center[0];
+        const float dy = p.y - carves[i].center[1];
+        const float dz = p.z - carves[i].center[2];
+        d = std::max(d, -(std::sqrt(dx * dx + dy * dy + dz * dz) - carves[i].radius));
+    }
+    return d;
+}
+
+// Number of sign changes found within |sde(p)| of points p in a cube around center.
+int conservativeViolations(const mf_context* ctx, Vec3 center, float halfSize, int points, Rng& rng)
+{
+    int violations = 0;
+    for (int i = 0; i < points; ++i) {
+        const Vec3 p = center + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * halfSize;
+        const float d = sde(ctx, p);
+        for (int j = 0; j < 16; ++j) {
+            const float dq = sde(ctx, p + rng.direction() * (std::fabs(d) * 0.999f * rng.next()));
+            if ((d > 0.0f && dq < 0.0f) || (d < 0.0f && dq > 0.0f))
+                ++violations;
+        }
+    }
+    return violations;
+}
+
+void testCarveGrid(mf_context* ctx)
+{
+    mf_context* bare = nullptr;
+    EXPECT(mf_create(nullptr, &bare) == MF_OK);
+
+    Rng rng;
+    Vec3 site;
+    EXPECT(surfacePoint(ctx, normalize({0.2f, 1.0f, 0.1f}), site));
+    for (int i = 0; i < 300; ++i) {
+        const Vec3 c = site + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 40.0f;
+        const mf_carve carve = {{c.x, c.y, c.z}, 2.0f + rng.next() * 8.0f};
+        EXPECT(mf_carve_add(ctx, &carve) == MF_OK);
+    }
+    Vec3 bigSite;
+    EXPECT(surfacePoint(ctx, normalize({-1.0f, 0.3f, 0.5f}), bigSite));
+    const mf_carve big = {{bigSite.x, bigSite.y, bigSite.z}, 150.0f}; // too big to list per cell
+    EXPECT(mf_carve_add(ctx, &big) == MF_OK);
+
+    mf_carve_grid grid{};
+    EXPECT(mf_get_carve_grid(ctx, &grid) == MF_OK);
+    EXPECT(grid.cell_count > 1 && (grid.cell_count & (grid.cell_count - 1)) == 0);
+    EXPECT(grid.global_count == 1);
+    EXPECT(grid.carve_count >= 301);
+
+    // In air the grid must match brute force exactly; in rock it may report a
+    // shallower depth, but never the wrong side of the surface.
+    const mf_carve* all = mf_carve_data(ctx);
+    const uint32_t count = mf_carve_count(ctx);
+    int airMismatches = 0;
+    int signMismatches = 0;
+    int airPoints = 0;
+    for (int i = 0; i < 6000; ++i) {
+        const Vec3 around = i % 3 == 0 ? bigSite : site;
+        const float spread = i % 3 == 0 ? 180.0f : 60.0f;
+        const Vec3 p = around + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * spread;
+        const float expected = bruteForce(bare, all, count, p);
+        const float actual = sde(ctx, p);
+        if (expected > 0.0f) {
+            ++airPoints;
+            airMismatches += actual != expected;
+        } else if (expected < 0.0f) {
+            signMismatches += !(actual < 0.0f);
+        }
+    }
+    if (airMismatches || signMismatches)
+        std::printf("carve grid: %d air mismatches, %d sign mismatches\n", airMismatches, signMismatches);
+    EXPECT(airPoints > 1000);
+    EXPECT(airMismatches == 0);
+    EXPECT(signMismatches == 0);
+
+    const int violations = conservativeViolations(ctx, site, 60.0f, 2000, rng)
+                         + conservativeViolations(ctx, bigSite, 180.0f, 500, rng);
+    if (violations)
+        std::printf("carve grid conservative-bound violations: %d\n", violations);
+    EXPECT(violations == 0);
+
+    const mf_carve huge = {{0.0f, 0.0f, 0.0f}, INFINITY};
+    EXPECT(mf_carve_add(ctx, &huge) == MF_ERROR_INVALID_ARGUMENT);
+
+    mf_carve_clear(ctx);
+    EXPECT(mf_get_carve_grid(ctx, &grid) == MF_OK);
+    EXPECT(grid.cell_count == 1 && grid.carve_count == 0 && grid.global_count == 0);
+    mf_destroy(bare);
 }
 
 void testParams(mf_context* ctx)
@@ -225,6 +323,7 @@ int main()
     testBatchMatchesSingle(ctx);
     testRaycast(ctx);
     testCarves(ctx);
+    testCarveGrid(ctx);
     testParams(ctx);
     mf_destroy(ctx);
 

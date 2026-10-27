@@ -12,7 +12,7 @@ struct FrameConstants
     float3 cameraForward; float tanHalfFov;
     float3 cameraRight;   float aspect;
     float3 cameraUp;      uint maxSteps;
-    SdeCarve* carves;     uint carveCount; uint carvePadding; // buffer device address
+    SdeCarveGrid carveGrid; // pointers are buffer device addresses
     SdePlanet planet;
 };
 
@@ -39,14 +39,10 @@ VSOut vsMain(uint vertexId : SV_VertexID)
     return o;
 }
 
-// Same fold as evalSde in manifold/src/manifold.cpp. Every carve is tested at
-// every step, which is fine for tens of carves; past that they need culling.
+// Same field as evalSde in manifold/src/manifold.cpp.
 float map(float3 p)
 {
-    float d = sdePlanet(pc.planet, p);
-    for (uint i = 0u; i < pc.carveCount; i++)
-        d = sdeApplyCarve(d, p, pc.carves[i]);
-    return d;
+    return sdeApplyCarveGrid(sdePlanet(pc.planet, p), p, pc.carveGrid);
 }
 
 float3 calcNormal(float3 p, float t)
