@@ -24,6 +24,10 @@ mf_terrain_params fromSde(const manifold::sde::SdeTerrain& t)
     return {t.seed, t.baseHeight, t.amplitude, t.frequency, t.octaves};
 }
 
+// mf_carve_data() promises GPU-uploadable data, so the two layouts must agree.
+static_assert(sizeof(mf_carve) == sizeof(manifold::sde::SdeCarve));
+static_assert(sizeof(mf_carve) == 16);
+
 // Comparisons are written so NaNs fail.
 bool isValid(const mf_terrain_params& p)
 {
@@ -43,7 +47,7 @@ float evalSde(const mf_context& ctx, float x, float y, float z)
     const float3 p(x, y, z);
     float d = sdeTerrain(ctx.terrain, p);
     for (const mf_carve& c : ctx.carves)
-        d = sdeSubtract(d, sdeSphere(p, float3(c.center[0], c.center[1], c.center[2]), c.radius));
+        d = sdeApplyCarve(d, p, {float3(c.center[0], c.center[1], c.center[2]), c.radius});
     return d;
 }
 

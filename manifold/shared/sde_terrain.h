@@ -90,3 +90,18 @@ SDE_FN float sdeSubtract(float d, float carved)
 {
     return max(d, -carved);
 }
+
+// Mirrors mf_carve in manifold.h. 16 bytes with no padding, so an array of
+// mf_carve uploads as-is to a StructuredBuffer<SdeCarve>.
+struct SdeCarve
+{
+    float3 center;
+    float radius;
+};
+
+// Callers loop over their own carve storage (std::vector on the CPU, a storage
+// buffer on the GPU) and fold each carve in with this.
+SDE_FN float sdeApplyCarve(float d, float3 p, SdeCarve c)
+{
+    return sdeSubtract(d, sdeSphere(p, c.center, c.radius));
+}

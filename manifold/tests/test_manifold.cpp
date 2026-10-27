@@ -50,11 +50,15 @@ void testBatchMatchesSingle(const mf_context* ctx)
 void testCarves(mf_context* ctx)
 {
     const float h = mf_terrain_height(ctx, 10.0f, -25.0f);
+    const float farBefore = mf_sde_eval(ctx, 500.0f, h, 500.0f);
     const mf_carve carve = {{10.0f, h - 5.0f, -25.0f}, 8.0f};
     EXPECT(mf_carve_add(ctx, &carve) == MF_OK);
     EXPECT(mf_carve_count(ctx) == 1);
     EXPECT(mf_carve_data(ctx)[0].radius == 8.0f);
-    EXPECT(mf_sde_eval(ctx, 10.0f, h - 5.0f, -25.0f) > 0.0f); // inside the hole
+    // At the centre of a buried carve the hole wins outright: distance == radius.
+    EXPECT(mf_sde_eval(ctx, 10.0f, h - 5.0f, -25.0f) == 8.0f);
+    // Carves are local; far from one the terrain is untouched.
+    EXPECT(mf_sde_eval(ctx, 500.0f, h, 500.0f) == farBefore);
 
     const mf_carve bad = {{0.0f, 0.0f, 0.0f}, -1.0f};
     EXPECT(mf_carve_add(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
