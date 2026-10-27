@@ -124,6 +124,33 @@ typedef struct mf_surface_cell_params {
 MF_API mf_result mf_surface_cells(const mf_context* ctx, const mf_surface_cell_params* params,
                                   mf_surface_cell* out_cells, uint32_t capacity, uint32_t* out_count);
 
+/* A triangle mesh of the surface, owned by Manifold. */
+typedef struct mf_mesh mf_mesh;
+
+typedef struct mf_mesh_params {
+    float origin[3];   /* minimum corner of the region */
+    float cell_size;   /* grid spacing, metres; > 0 */
+    uint32_t cells[3]; /* grid cells per axis, each >= 1; the region ends at origin + cells * cell_size */
+} mf_mesh_params;
+
+/* Read-only view of a mesh, valid until mf_mesh_destroy. */
+typedef struct mf_mesh_data {
+    const float* positions;  /* vertex_count packed xyz */
+    const float* normals;    /* vertex_count packed xyz, unit length, pointing into air */
+    const uint32_t* indices; /* index_count indices, three per triangle, wound counter-clockwise seen from air */
+    uint32_t vertex_count;
+    uint32_t index_count;
+} mf_mesh_data;
+
+/* Meshes the surface inside a region with Surface Nets, carves included.
+ * Blocks of the region that mf_classify_box proves empty or solid are
+ * skipped without evaluating the SDE. The mesh is closed where the surface is
+ * enclosed by the region, and open where the surface leaves it. At most 2^24
+ * cells per call. */
+MF_API mf_result mf_mesh_region(const mf_context* ctx, const mf_mesh_params* params, mf_mesh** out_mesh);
+MF_API mf_result mf_mesh_get(const mf_mesh* mesh, mf_mesh_data* out_data);
+MF_API void mf_mesh_destroy(mf_mesh* mesh);
+
 /* Marches from origin along dir (normalised by the callee) for up to
  * max_distance metres, using the same hit test as the GPU raymarcher.
  * Returns 1 and writes the distance travelled to *out_distance on a hit;

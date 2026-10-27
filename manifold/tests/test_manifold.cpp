@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <map>
 #include <utility>
 #include <vector>
 
@@ -482,6 +483,215 @@ void testSurfaceCells(mf_context* ctx)
     mf_carve_clear(ctx);
 }
 
+struct Mesh {
+    std::vector<Vec3> positions;
+    std::vector<Vec3> normals;
+    std::vector<uint32_t> indices;
+};
+
+Vec3 cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+
+Mesh meshRegion(const mf_context* ctx, Vec3 origin, float cellSize, uint32_t cells)
+{
+    const mf_mesh_params params = {{origin.x, origin.y, origin.z}, cellSize, {cells, cells, cells}};
+    mf_mesh* handle = nullptr;
+    EXPECT(mf_mesh_region(ctx, &params, &handle) == MF_OK);
+    Mesh mesh;
+    mf_mesh_data data{};
+    if (!handle || mf_mesh_get(handle, &data) != MF_OK)
+        return mesh;
+    for (uint32_t i = 0; i < data.vertex_count; ++i) {
+        const float* p = data.positions + 3 * i;
+        const float* n = data.normals + 3 * i;
+        mesh.positions.push_back({p[0], p[1], p[2]});
+        mesh.normals.push_back({n[0], n[1], n[2]});
+    }
+    mesh.indices.assign(data.indices, data.indices + data.index_count);
+    mf_mesh_destroy(handle);
+    return mesh;
+}
+
+// Directed edge -> uses. A closed, consistently wound mesh uses every
+// directed edge once, and its reverse once.
+std::map<std::pair<uint32_t, uint32_t>, int> directedEdges(const Mesh& mesh)
+{
+    std::map<std::pair<uint32_t, uint32_t>, int> edges;
+    for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3)
+        for (int e = 0; e < 3; ++e)
+            ++edges[{mesh.indices[t + e], mesh.indices[t + (e + 1) % 3]}];
+    return edges;
+}
+
+struct WindingCheck {
+    int mismatched = 0; // winding disagrees with the vertices' SDE normals
+    int degenerate = 0; // zero area, so no winding to check
+};
+
+// Surface Nets makes zero-area triangles where the surface passes exactly
+// through grid points (several cells put their vertex on that point). They
+// can't be wrong-way round, so they're counted separately.
+WindingCheck checkWinding(const Mesh& mesh, float cellSize)
+{
+    WindingCheck check;
+    for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+        const Vec3 a = mesh.positions[mesh.indices[t]], b = mesh.positions[mesh.indices[t + 1]],
+                   c = mesh.positions[mesh.indices[t + 2]];
+        const Vec3 n = mesh.normals[mesh.indices[t]] + mesh.normals[mesh.indices[t + 1]]
+                     + mesh.normals[mesh.indices[t + 2]];
+        const Vec3 face = cross(b + a * -1.0f, c + a * -1.0f);
+        if (std::sqrt(dot(face, face)) < 1e-6f * cellSize * cellSize)
+            ++check.degenerate;
+        else
+            check.mismatched += dot(face, n) <= 0.0f;
+    }
+    return check;
+}
+
+void testMeshClosedVoid(mf_context* ctx)
+{
+    // A spherical void deep underground: its whole surface is inside the
+    // region, so the mesh must be a closed, consistently wound sphere.
+    mf_planet_params planet;
+    mf_get_planet_params(ctx, &planet);
+    const Vec3 up = normalize({0.3f, -0.2f, 1.0f});
+    const Vec3 center = Vec3{planet.center[0], planet.center[1], planet.center[2]} + up * (planet.radius - 300.0f);
+    const float radius = 20.0f;
+    const mf_carve carve = {{center.x, center.y, center.z}, radius};
+    EXPECT(mf_carve_add(ctx, &carve) == MF_OK);
+
+    const float cell = 1.0f;
+    const Mesh mesh = meshRegion(ctx, center + Vec3{-24.0f, -24.0f, -24.0f}, cell, 48);
+    EXPECT(mesh.positions.size() > 1000);
+    EXPECT(mesh.indices.size() % 3 == 0);
+
+    const auto edges = directedEdges(mesh);
+    int unpaired = 0;
+    for (const auto& [edge, uses] : edges) {
+        const auto reverse = edges.find({edge.second, edge.first});
+        unpaired += uses != 1 || reverse == edges.end() || reverse->second != 1;
+    }
+    EXPECT(unpaired == 0);
+    const long long v = static_cast<long long>(mesh.positions.size());
+    const long long e = static_cast<long long>(edges.size() / 2);
+    const long long f = static_cast<long long>(mesh.indices.size() / 3);
+    EXPECT(v - e + f == 2); // a sphere
+
+    float worstRadius = 0.0f;
+    int inward = 0;
+    for (size_t i = 0; i < mesh.positions.size(); ++i) {
+        const Vec3 rel = mesh.positions[i] + center * -1.0f;
+        worstRadius = std::max(worstRadius, std::fabs(std::sqrt(dot(rel, rel)) - radius));
+        inward += dot(mesh.normals[i], rel) < 0.0f; // air is inside the void
+    }
+    EXPECT(worstRadius < 0.25f * cell);
+    EXPECT(inward == static_cast<int>(mesh.positions.size()));
+    const WindingCheck winding = checkWinding(mesh, cell);
+    EXPECT(winding.mismatched == 0);
+    EXPECT(winding.degenerate * 100 < static_cast<int>(mesh.indices.size() / 3)); // under 1%
+
+    // Facing the air means facing inward, so the enclosed volume comes out negative.
+    double volume = 0.0;
+    for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+        const Vec3 a = mesh.positions[mesh.indices[t]] + center * -1.0f;
+        const Vec3 b = mesh.positions[mesh.indices[t + 1]] + center * -1.0f;
+        const Vec3 c = mesh.positions[mesh.indices[t + 2]] + center * -1.0f;
+        volume += dot(a, cross(b, c)) / 6.0;
+    }
+    const double sphere = 4.0 / 3.0 * 3.14159265358979 * radius * radius * radius;
+    EXPECT(volume < 0.0 && std::fabs(-volume / sphere - 1.0) < 0.03);
+    if (unpaired || worstRadius >= 0.25f * cell)
+        std::printf("void mesh: %d unpaired edges, V-E+F=%lld, worst radius error %.3f m, volume ratio %.4f\n",
+                    unpaired, v - e + f, worstRadius, -volume / sphere);
+    mf_carve_clear(ctx);
+}
+
+void testMeshTerrain(mf_context* ctx)
+{
+    mf_planet_params planet;
+    mf_get_planet_params(ctx, &planet);
+    const Vec3 planetCenter{planet.center[0], planet.center[1], planet.center[2]};
+    const Vec3 up = normalize({-0.4f, 1.0f, 0.2f});
+    Vec3 ground;
+    EXPECT(surfacePoint(ctx, up, ground));
+    const float cell = 0.5f;
+    const uint32_t cells = 64;
+    const Vec3 origin = ground + Vec3{-16.0f, -16.0f, -16.0f};
+    const Mesh mesh = meshRegion(ctx, origin, cell, cells);
+    EXPECT(mesh.positions.size() > 1000);
+
+    // Vertices hug the surface; normals face away from the planet.
+    float worst = 0.0f;
+    int downward = 0;
+    for (size_t i = 0; i < mesh.positions.size(); ++i) {
+        worst = std::max(worst, std::fabs(sde(ctx, mesh.positions[i])));
+        downward += dot(mesh.normals[i], normalize(mesh.positions[i] + planetCenter * -1.0f)) <= 0.0f;
+    }
+    EXPECT(worst < 0.25f * cell);
+    EXPECT(downward == 0);
+    EXPECT(checkWinding(mesh, cell).mismatched == 0);
+
+    // The terrain leaves the region, so the mesh is open, but only at the
+    // region's faces; inside, every edge is paired with its reverse.
+    const auto edges = directedEdges(mesh);
+    const auto nearBoundary = [&](Vec3 p) {
+        const float lo = 1.01f * cell, hi = cells * cell - 1.01f * cell;
+        const Vec3 r = p + origin * -1.0f;
+        return r.x < lo || r.y < lo || r.z < lo || r.x > hi || r.y > hi || r.z > hi;
+    };
+    int interiorOpen = 0;
+    int open = 0;
+    for (const auto& [edge, uses] : edges) {
+        if (uses == 1 && edges.count({edge.second, edge.first}))
+            continue;
+        ++open;
+        interiorOpen += uses != 1 || !nearBoundary(mesh.positions[edge.first])
+                     || !nearBoundary(mesh.positions[edge.second]);
+    }
+    EXPECT(open > 0);
+    EXPECT(interiorOpen == 0);
+    if (worst >= 0.25f * cell || interiorOpen)
+        std::printf("terrain mesh: worst |sde| %.3f m, %d open edges away from the boundary\n", worst, interiorOpen);
+
+    // A carve shows up as a bowl below the old ground.
+    const mf_carve carve = {{ground.x, ground.y, ground.z}, 4.0f};
+    EXPECT(mf_carve_add(ctx, &carve) == MF_OK);
+    const Mesh carved = meshRegion(ctx, origin, cell, cells);
+    int inBowl = 0;
+    for (const Vec3& p : carved.positions) {
+        const Vec3 rel = p + ground * -1.0f;
+        inBowl += std::fabs(std::sqrt(dot(rel, rel)) - 4.0f) < 0.25f * cell && dot(rel, up) < -2.0f;
+    }
+    EXPECT(inBowl > 20);
+    // The bowl's rim is a sharp crease, where a badly split quad would fold.
+    EXPECT(checkWinding(carved, cell).mismatched == 0);
+    mf_carve_clear(ctx);
+}
+
+void testMeshSkipsAndRejects(mf_context* ctx)
+{
+    mf_planet_params planet;
+    mf_get_planet_params(ctx, &planet);
+    const Vec3 center{planet.center[0], planet.center[1], planet.center[2]};
+    // Nothing to mesh in empty space or solid rock.
+    EXPECT(meshRegion(ctx, center + Vec3{0.0f, planet.radius + planet.amplitude + 500.0f, 0.0f}, 1.0f, 32)
+               .positions.empty());
+    EXPECT(meshRegion(ctx, center + Vec3{-50.0f, -50.0f, -50.0f}, 1.0f, 100).positions.empty());
+
+    mf_mesh* mesh = nullptr;
+    mf_mesh_params params = {{0.0f, 0.0f, 0.0f}, 1.0f, {8, 8, 8}};
+    EXPECT(mf_mesh_region(ctx, &params, nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    params.cell_size = 0.0f;
+    EXPECT(mf_mesh_region(ctx, &params, &mesh) == MF_ERROR_INVALID_ARGUMENT && mesh == nullptr);
+    params.cell_size = 1.0f;
+    params.cells[1] = 0;
+    EXPECT(mf_mesh_region(ctx, &params, &mesh) == MF_ERROR_INVALID_ARGUMENT);
+    params.cells[0] = params.cells[1] = params.cells[2] = 300; // 27M cells, over the limit
+    EXPECT(mf_mesh_region(ctx, &params, &mesh) == MF_ERROR_INVALID_ARGUMENT);
+    mf_mesh_data data;
+    EXPECT(mf_mesh_get(nullptr, &data) == MF_ERROR_INVALID_ARGUMENT);
+    mf_mesh_destroy(nullptr);
+}
+
 void testParams(mf_context* ctx)
 {
     mf_planet_params p;
@@ -533,6 +743,9 @@ int main()
     testCarveGrid(ctx);
     testClassifyBox(ctx);
     testSurfaceCells(ctx);
+    testMeshClosedVoid(ctx);
+    testMeshTerrain(ctx);
+    testMeshSkipsAndRejects(ctx);
     testParams(ctx);
     mf_destroy(ctx);
 

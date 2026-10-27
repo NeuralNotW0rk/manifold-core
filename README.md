@@ -76,11 +76,13 @@ ctest --preset shared-release
 ## Roadmap
 
 The phases follow [docs/spec.md](docs/spec.md), the original UE5 spec, reinterpreted
-for an engine-agnostic core.
+for an engine-agnostic core, with an engine spike added before ML.
 
 1. Raymarcher visual spike ✓
 2. Primitive proxies and CSG carves: carves on the GPU ✓; surface cells (an octree
-   over the SDE marking where surface can exist) that hosts rasterize and raymarch
-   inside, writing depth; carve operation types
-3. Physics bubble: Surface Nets over `mf_sde_eval_batch`, Jolt mesh shapes, job thread
-4. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk
+   over the SDE marking where surface can exist) ✓; carve operation types.
+   Raymarching inside the cells as proxies was slower than the fullscreen pass for
+   this planet (see the `experiment/cell-proxies` branch); revisit for fractals.
+3. Physics bubble: Surface Nets mesher (`mf_mesh_region`) ✓; Jolt mesh shapes, job thread
+4. Engine spike: a minimal Godot host using the DLL, the mesher and a raymarch shader
+5. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

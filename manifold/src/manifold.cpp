@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <memory>
 #include <new>
 #include <utility>
 #include <vector>
@@ -218,6 +219,189 @@ mf_box_class classifyBox(const mf_context& ctx, float3 lo, float3 hi)
 
 } // namespace
 
+struct mf_mesh {
+    std::vector<float> positions;
+    std::vector<float> normals;
+    std::vector<uint32_t> indices;
+};
+
+namespace {
+
+constexpr uint64_t kMaxMeshCells = uint64_t(1) << 24;
+// Cells per side of the blocks that mf_classify_box may skip.
+constexpr uint32_t kMeshBlock = 8;
+
+// Unit gradient of the SDE (pointing into air), from four samples on a tetrahedron.
+float3 sdeNormal(const mf_context& ctx, float3 p, float e)
+{
+    using namespace manifold::sde;
+    const float3 k0(1.0f, -1.0f, -1.0f), k1(-1.0f, -1.0f, 1.0f), k2(-1.0f, 1.0f, -1.0f), k3(1.0f, 1.0f, 1.0f);
+    const float3 g = k0 * evalSde(ctx, p + k0 * e) + k1 * evalSde(ctx, p + k1 * e) + k2 * evalSde(ctx, p + k2 * e)
+                   + k3 * evalSde(ctx, p + k3 * e);
+    const float len = length(g);
+    if (len > 0.0f)
+        return g * (1.0f / len);
+    const float3 up = p - ctx.planet.center; // flat spot in the estimate; fall back to radial up
+    return up * (1.0f / std::max(length(up), 1e-6f));
+}
+
+// Surface Nets: one vertex per cell the surface crosses, at the mean of its
+// edge crossings, and one quad per grid edge the surface crosses, joining the
+// four cells around that edge.
+void buildMesh(const mf_context& ctx, const mf_mesh_params& params, mf_mesh& mesh)
+{
+    const uint32_t n[3] = {params.cells[0], params.cells[1], params.cells[2]};
+    const size_t pts[3] = {size_t(n[0]) + 1, size_t(n[1]) + 1, size_t(n[2]) + 1};
+    const float3 origin(params.origin[0], params.origin[1], params.origin[2]);
+    const float cs = params.cell_size;
+    const auto pointIndex = [&](size_t i, size_t j, size_t k) { return i + pts[0] * (j + pts[1] * k); };
+    const auto cellIndex = [&](size_t i, size_t j, size_t k) { return i + n[0] * (j + size_t(n[1]) * k); };
+    const auto pointAt = [&](size_t i, size_t j, size_t k) {
+        return origin + float3(float(i) * cs, float(j) * cs, float(k) * cs);
+    };
+
+    // Classify blocks, evaluate the SDE only at the points of blocks that may
+    // hold surface, and give the rest the sign their block was proven to have.
+    // Points shared with a surface block are evaluated, and signs always agree.
+    const uint32_t blocks[3] = {(n[0] + kMeshBlock - 1) / kMeshBlock, (n[1] + kMeshBlock - 1) / kMeshBlock,
+                                (n[2] + kMeshBlock - 1) / kMeshBlock};
+    struct Block {
+        uint32_t lo[3], hi[3]; // cell range [lo, hi)
+        mf_box_class cls;
+    };
+    std::vector<Block> blockList;
+    blockList.reserve(size_t(blocks[0]) * blocks[1] * blocks[2]);
+    for (uint32_t bz = 0; bz < blocks[2]; ++bz)
+        for (uint32_t by = 0; by < blocks[1]; ++by)
+            for (uint32_t bx = 0; bx < blocks[0]; ++bx) {
+                Block b{{bx * kMeshBlock, by * kMeshBlock, bz * kMeshBlock}, {}, MF_BOX_SURFACE};
+                for (int a = 0; a < 3; ++a)
+                    b.hi[a] = std::min(b.lo[a] + kMeshBlock, n[a]);
+                b.cls = classifyBox(ctx, pointAt(b.lo[0], b.lo[1], b.lo[2]), pointAt(b.hi[0], b.hi[1], b.hi[2]));
+                blockList.push_back(b);
+            }
+
+    std::vector<float> values(pts[0] * pts[1] * pts[2], NAN);
+    for (const Block& b : blockList) {
+        if (b.cls != MF_BOX_SURFACE)
+            continue;
+        for (uint32_t k = b.lo[2]; k <= b.hi[2]; ++k)
+            for (uint32_t j = b.lo[1]; j <= b.hi[1]; ++j)
+                for (uint32_t i = b.lo[0]; i <= b.hi[0]; ++i) {
+                    float& v = values[pointIndex(i, j, k)];
+                    if (std::isnan(v))
+                        v = evalSde(ctx, pointAt(i, j, k));
+                }
+    }
+    for (const Block& b : blockList) {
+        if (b.cls == MF_BOX_SURFACE)
+            continue;
+        const float sign = b.cls == MF_BOX_EMPTY ? 1e30f : -1e30f;
+        for (uint32_t k = b.lo[2]; k <= b.hi[2]; ++k)
+            for (uint32_t j = b.lo[1]; j <= b.hi[1]; ++j)
+                for (uint32_t i = b.lo[0]; i <= b.hi[0]; ++i) {
+                    float& v = values[pointIndex(i, j, k)];
+                    if (std::isnan(v))
+                        v = sign;
+                }
+    }
+
+    // Vertices. Only cells in surface blocks can have corners of both signs.
+    // Corner c of a cell is offset by (c & 1, c >> 1 & 1, c >> 2 & 1).
+    static constexpr int kEdges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
+                                          {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    std::vector<uint32_t> cellVertex(size_t(n[0]) * n[1] * n[2], UINT32_MAX);
+    std::vector<size_t> surfaceCells;
+    for (const Block& b : blockList) {
+        if (b.cls != MF_BOX_SURFACE)
+            continue;
+        for (uint32_t k = b.lo[2]; k < b.hi[2]; ++k)
+            for (uint32_t j = b.lo[1]; j < b.hi[1]; ++j)
+                for (uint32_t i = b.lo[0]; i < b.hi[0]; ++i) {
+                    float v[8];
+                    int inside = 0;
+                    for (int c = 0; c < 8; ++c) {
+                        v[c] = values[pointIndex(i + (c & 1), j + (c >> 1 & 1), k + (c >> 2 & 1))];
+                        inside += v[c] < 0.0f;
+                    }
+                    if (inside == 0 || inside == 8)
+                        continue;
+                    float3 sum(0.0f);
+                    int crossings = 0;
+                    for (const auto& e : kEdges) {
+                        if ((v[e[0]] < 0.0f) == (v[e[1]] < 0.0f))
+                            continue;
+                        const float t = v[e[0]] / (v[e[0]] - v[e[1]]);
+                        const float3 p0 = pointAt(i + (e[0] & 1), j + (e[0] >> 1 & 1), k + (e[0] >> 2 & 1));
+                        const float3 p1 = pointAt(i + (e[1] & 1), j + (e[1] >> 1 & 1), k + (e[1] >> 2 & 1));
+                        sum = sum + p0 + (p1 - p0) * t;
+                        ++crossings;
+                    }
+                    const float3 p = sum * (1.0f / float(crossings));
+                    const float3 normal = sdeNormal(ctx, p, 0.1f * cs);
+                    cellVertex[cellIndex(i, j, k)] = static_cast<uint32_t>(mesh.positions.size() / 3);
+                    mesh.positions.insert(mesh.positions.end(), {p.x, p.y, p.z});
+                    mesh.normals.insert(mesh.normals.end(), {normal.x, normal.y, normal.z});
+                    surfaceCells.push_back(cellIndex(i, j, k));
+                }
+    }
+
+    // Quads. Each grid edge is owned by the cell at its lower end; along axis
+    // a, the four cells around it step back along the other two axes (b, c),
+    // visited counter-clockwise seen from +a. That faces +a, which is the air
+    // side when the edge starts in rock; otherwise the winding is reversed.
+    for (size_t index : surfaceCells) {
+        const uint32_t cell[3] = {uint32_t(index % n[0]), uint32_t(index / n[0] % n[1]),
+                                  uint32_t(index / (size_t(n[0]) * n[1]))};
+        const float v0 = values[pointIndex(cell[0], cell[1], cell[2])];
+        for (int a = 0; a < 3; ++a) {
+            const int b = (a + 1) % 3, c = (a + 2) % 3;
+            if (cell[b] == 0 || cell[c] == 0)
+                continue; // the edge lies on the region boundary
+            uint32_t end[3] = {cell[0], cell[1], cell[2]};
+            ++end[a];
+            const float v1 = values[pointIndex(end[0], end[1], end[2])];
+            if ((v0 < 0.0f) == (v1 < 0.0f))
+                continue;
+            uint32_t q[4];
+            static constexpr bool kStepBack[4][2] = {{false, false}, {true, false}, {true, true}, {false, true}};
+            for (int s = 0; s < 4; ++s) {
+                uint32_t at[3] = {cell[0], cell[1], cell[2]};
+                at[b] -= kStepBack[s][0];
+                at[c] -= kStepBack[s][1];
+                q[s] = cellVertex[cellIndex(at[0], at[1], at[2])];
+            }
+            if (!(v0 < 0.0f))
+                std::swap(q[1], q[3]); // reverse the winding
+            // The four vertices rarely lie in a plane. Split along whichever
+            // diagonal keeps both triangles facing the way the surface does;
+            // the wrong one can fold a triangle backwards on curved ground.
+            const auto alignment = [&](uint32_t a, uint32_t b, uint32_t c) {
+                const auto at = [&](uint32_t v) {
+                    return float3(mesh.positions[3 * v], mesh.positions[3 * v + 1], mesh.positions[3 * v + 2]);
+                };
+                const auto normalAt = [&](uint32_t v) {
+                    return float3(mesh.normals[3 * v], mesh.normals[3 * v + 1], mesh.normals[3 * v + 2]);
+                };
+                const float3 pa = at(a), e1 = at(b) - pa, e2 = at(c) - pa;
+                const float3 face(e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x);
+                const float len = manifold::sde::length(face);
+                return len > 0.0f
+                         ? manifold::sde::dot(face, normalAt(a) + normalAt(b) + normalAt(c)) / len
+                         : -3.0f;
+            };
+            const float split02 = std::min(alignment(q[0], q[1], q[2]), alignment(q[0], q[2], q[3]));
+            const float split13 = std::min(alignment(q[0], q[1], q[3]), alignment(q[1], q[2], q[3]));
+            if (split02 >= split13)
+                mesh.indices.insert(mesh.indices.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
+            else
+                mesh.indices.insert(mesh.indices.end(), {q[0], q[1], q[3], q[1], q[2], q[3]});
+        }
+    }
+}
+
+} // namespace
+
 extern "C" {
 
 uint32_t mf_api_version(void)
@@ -288,6 +472,43 @@ mf_result mf_sde_eval_batch(const mf_context* ctx, const float* positions_xyz, u
         out_distances[i] = evalSde(*ctx, float3(p[0], p[1], p[2]));
     }
     return MF_OK;
+}
+
+mf_result mf_mesh_region(const mf_context* ctx, const mf_mesh_params* params, mf_mesh** out_mesh)
+{
+    if (!out_mesh)
+        return MF_ERROR_INVALID_ARGUMENT;
+    *out_mesh = nullptr;
+    if (!ctx || !params)
+        return MF_ERROR_INVALID_ARGUMENT;
+    const mf_mesh_params& p = *params;
+    const uint64_t cells = uint64_t(p.cells[0]) * p.cells[1] * p.cells[2];
+    if (!(p.cell_size > 0.0f) || !isFinite(p.cell_size) || cells == 0 || cells > kMaxMeshCells
+        || !isFinite(p.origin[0] + p.origin[1] + p.origin[2])
+        || !isFinite(p.cell_size * float(std::max({p.cells[0], p.cells[1], p.cells[2]}))))
+        return MF_ERROR_INVALID_ARGUMENT;
+    try {
+        auto mesh = std::make_unique<mf_mesh>();
+        buildMesh(*ctx, p, *mesh);
+        *out_mesh = mesh.release();
+    } catch (const std::bad_alloc&) {
+        return MF_ERROR_OUT_OF_MEMORY;
+    }
+    return MF_OK;
+}
+
+mf_result mf_mesh_get(const mf_mesh* mesh, mf_mesh_data* out_data)
+{
+    if (!mesh || !out_data)
+        return MF_ERROR_INVALID_ARGUMENT;
+    *out_data = {mesh->positions.data(), mesh->normals.data(), mesh->indices.data(),
+                 static_cast<uint32_t>(mesh->positions.size() / 3), static_cast<uint32_t>(mesh->indices.size())};
+    return MF_OK;
+}
+
+void mf_mesh_destroy(mf_mesh* mesh)
+{
+    delete mesh;
 }
 
 mf_box_class mf_classify_box(const mf_context* ctx, const float box_min[3], const float box_max[3])
