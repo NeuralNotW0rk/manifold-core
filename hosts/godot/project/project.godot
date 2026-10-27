@@ -1,0 +1,10 @@
+; Godot project for the Manifold engine spike. The extension in bin/ is built
+; from hosts/godot (configure with the "godot" CMake preset).
+
+config_version=5
+
+[application]
+
+config/name="Manifold"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.7")

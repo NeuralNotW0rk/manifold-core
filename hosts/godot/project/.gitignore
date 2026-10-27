@@ -1,0 +1,3 @@
+# Godot's import cache and the extension the build copies in.
+.godot/
+bin/

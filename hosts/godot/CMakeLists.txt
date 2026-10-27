@@ -1,0 +1,66 @@
+# Godot host: a GDExtension (C++ against godot-cpp) that links Manifold and
+# exposes it to Godot as nodes. Godot loads the extension from the project in
+# hosts/godot/project, where the build copies it.
+include(FetchContent)
+
+if(MANIFOLD_SHARED)
+  message(FATAL_ERROR "The Godot host links Manifold statically into the extension; configure with MANIFOLD_SHARED=OFF")
+endif()
+
+# godot-cpp generates its bindings with Python at configure time; fail early with a clear message.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+
+# godot-cpp 10.x is versioned independently of Godot; GODOTCPP_API_VERSION picks the
+# Godot API it targets. Extensions run on that Godot version and later minor versions.
+set(GODOTCPP_API_VERSION "4.7" CACHE STRING "Godot API version the extension targets")
+set(GODOTCPP_TARGET "template_debug" CACHE STRING "godot-cpp target (template_debug works in the editor)")
+# Manifold is built with exceptions; keep the whole DLL consistent.
+set(GODOTCPP_DISABLE_EXCEPTIONS OFF CACHE BOOL "" FORCE)
+# Our /W4 shouldn't report warnings from inside godot-cpp's headers.
+set(GODOTCPP_SYSTEM_HEADERS ON CACHE BOOL "" FORCE)
+FetchContent_Declare(godot-cpp
+  GIT_REPOSITORY https://github.com/godotengine/godot-cpp.git
+  GIT_TAG 10.0.0-stable
+  GIT_SHALLOW TRUE
+)
+FetchContent_MakeAvailable(godot-cpp)
+
+set(MANIFOLD_GODOT_PROJECT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/project)
+
+add_library(manifold_godot SHARED
+  src/manifold_world.cpp
+  src/manifold_world.h
+  src/register_types.cpp
+)
+target_link_libraries(manifold_godot PRIVATE manifold godot::cpp)
+manifold_enable_warnings(manifold_godot)
+
+# Godot loads res://bin/manifold_godot.dll (see project/manifold.gdextension).
+# Seeding the extension list works around a Godot crash on first open; see the script.
+set(seed_extension_list ${CMAKE_COMMAND} -DPROJECT_DIR=${MANIFOLD_GODOT_PROJECT_DIR}
+    -P ${CMAKE_CURRENT_SOURCE_DIR}/seed_extension_list.cmake)
+add_custom_command(TARGET manifold_godot POST_BUILD
+  COMMAND ${CMAKE_COMMAND} -E make_directory ${MANIFOLD_GODOT_PROJECT_DIR}/bin
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:manifold_godot> ${MANIFOLD_GODOT_PROJECT_DIR}/bin/
+  COMMAND ${seed_extension_list}
+  VERBATIM
+)
+
+# With GODOT pointing at Godot's console executable, check that the extension
+# loads and talks to Manifold by running the project headless.
+if(MANIFOLD_BUILD_TESTS AND DEFINED ENV{GODOT})
+  add_test(NAME godot_seed_extension_list COMMAND ${seed_extension_list})
+  set_tests_properties(godot_seed_extension_list PROPERTIES FIXTURES_SETUP godot_project)
+  add_test(NAME godot_import
+    COMMAND $ENV{GODOT} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR} --import
+  )
+  add_test(NAME godot_extension_loads
+    COMMAND $ENV{GODOT} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR} --quit-after 10
+  )
+  set_tests_properties(godot_import godot_extension_loads PROPERTIES FIXTURES_REQUIRED godot_project)
+  set_tests_properties(godot_extension_loads PROPERTIES
+    DEPENDS godot_import
+    PASS_REGULAR_EXPRESSION "Manifold API v[0-9]+ ready"
+    FAIL_REGULAR_EXPRESSION "ERROR|Can't open dynamic library"
+  )
+endif()

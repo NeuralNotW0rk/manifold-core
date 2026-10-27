@@ -1,0 +1,10 @@
+[configuration]
+
+entry_symbol = "manifold_godot_init"
+compatibility_minimum = "4.7"
+reloadable = false
+
+[libraries]
+
+windows.debug.x86_64 = "res://bin/manifold_godot.dll"
+windows.release.x86_64 = "res://bin/manifold_godot.dll"

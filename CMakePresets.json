@@ -20,13 +20,24 @@
       "cacheVariables": {
         "MANIFOLD_SHARED": "ON"
       }
+    },
+    {
+      "name": "godot",
+      "inherits": "windows",
+      "displayName": "Windows, Godot GDExtension host",
+      "binaryDir": "${sourceDir}/build-godot",
+      "cacheVariables": {
+        "MANIFOLD_BUILD_GODOT_HOST": "ON",
+        "MANIFOLD_BUILD_NATIVE_HOST": "OFF"
+      }
     }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "windows", "configuration": "Debug" },
     { "name": "release", "configurePreset": "windows", "configuration": "Release" },
     { "name": "shared-debug", "configurePreset": "windows-shared", "configuration": "Debug" },
-    { "name": "shared-release", "configurePreset": "windows-shared", "configuration": "Release" }
+    { "name": "shared-release", "configurePreset": "windows-shared", "configuration": "Release" },
+    { "name": "godot-debug", "configurePreset": "godot", "configuration": "Debug" }
   ],
   "testPresets": [
     {
@@ -45,6 +56,12 @@
       "name": "shared-release",
       "configurePreset": "windows-shared",
       "configuration": "Release",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "godot-debug",
+      "configurePreset": "godot",
+      "configuration": "Debug",
       "output": { "outputOnFailure": true }
     }
   ]

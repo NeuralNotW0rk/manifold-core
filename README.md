@@ -18,10 +18,12 @@ manifold/             Manifold: no engine, window or GPU dependencies
   tests/              ABI tests (CTest), plus a check that the header is valid C
 shaders/              Slang shaders, compiled to SPIR-V at build time
 hosts/native/         SDL3 + Vulkan 1.3 runtime (volk loader, dynamic rendering)
+hosts/godot/          Godot 4.7 GDExtension (godot-cpp) and a Godot project
 ```
 
-Later hosts (`hosts/godot`, `hosts/unreal`, `hosts/dotnet`) wrap the same Manifold
-library as a DLL (see the shared presets under Building).
+Hosts that link C++ (native, Godot) link Manifold statically. Hosts that can't
+(`hosts/dotnet`, Unity) would load it as a DLL (see the shared presets under
+Building).
 
 ## Rules for Manifold
 
@@ -58,6 +60,25 @@ cmake --preset windows-shared
 cmake --build --preset shared-release
 ctest --preset shared-release
 ```
+
+### Godot host
+
+Needs Godot 4.7 (standard build, not .NET) and Python 3, which godot-cpp uses to
+generate its bindings. Set `GODOT` to Godot's console executable so the tests
+can run the project headless:
+
+```powershell
+[Environment]::SetEnvironmentVariable("GODOT", "$env:LOCALAPPDATA\Programs\Godot\Godot_v4.7.2-stable_win64_console.exe", "User")
+```
+
+```sh
+cmake --preset godot          # fetches godot-cpp 10.0.0 on first configure
+cmake --build --preset godot-debug
+ctest --preset godot-debug
+```
+
+The build copies the extension into `hosts/godot/project/bin/`; open
+`hosts/godot/project` in the Godot editor.
 
 ## Controls
 
