@@ -2,12 +2,22 @@
 
 #include <manifold.h>
 
+#include <godot_cpp/classes/array_mesh.hpp>
+#include <godot_cpp/classes/collision_shape3d.hpp>
+#include <godot_cpp/classes/concave_polygon_shape3d.hpp>
+#include <godot_cpp/classes/material.hpp>
+#include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
+#include <godot_cpp/classes/static_body3d.hpp>
 
 namespace manifold_godot {
 
 // A Manifold world in a Godot scene. Owns an mf_context and reaches Manifold
 // only through manifold.h, like every other host.
+//
+// Around the node at viewer_path it keeps a mesh of the surface (rendered,
+// and given to Godot's physics as a concave collision shape), remeshing when
+// the viewer moves a quarter of the region or the carves change.
 class ManifoldWorld : public godot::Node3D {
     GDCLASS(ManifoldWorld, godot::Node3D)
 
@@ -16,14 +26,51 @@ public:
     ~ManifoldWorld() override;
 
     void _ready() override;
+    void _physics_process(double delta) override;
 
     int get_api_version() const;
+
+    // Remeshes now if the region should follow `position`.
+    void update_region(const godot::Vector3& position);
+    // Carves a sphere where the ray hits; returns whether it hit.
+    bool carve_ray(const godot::Vector3& from, const godot::Vector3& direction, float max_distance, float radius);
+    // Distance along the ray to the surface, or -1 on a miss.
+    float raycast(const godot::Vector3& from, const godot::Vector3& direction, float max_distance) const;
+    // The surface point straight out from the planet centre along `direction`.
+    godot::Vector3 surface_point(const godot::Vector3& direction) const;
+    // Away from the planet centre: the way to point gravity.
+    godot::Vector3 up_at(const godot::Vector3& position) const;
+    float get_last_mesh_ms() const { return last_mesh_ms_; }
+
+    void set_viewer_path(const godot::NodePath& path) { viewer_path_ = path; }
+    godot::NodePath get_viewer_path() const { return viewer_path_; }
+    void set_cell_size(float size);
+    float get_cell_size() const { return cell_size_; }
+    void set_cells(int cells);
+    int get_cells() const { return cells_; }
+    void set_material(const godot::Ref<godot::Material>& material);
+    godot::Ref<godot::Material> get_material() const { return material_; }
 
 protected:
     static void _bind_methods();
 
 private:
+    void remesh(const godot::Vector3& center);
+    godot::Vector3 planet_center() const;
+
     mf_context* context_ = nullptr;
+
+    godot::NodePath viewer_path_;
+    float cell_size_ = 0.5f;
+    int cells_ = 64;
+    godot::Ref<godot::Material> material_;
+
+    godot::MeshInstance3D* mesh_instance_ = nullptr;
+    godot::StaticBody3D* body_ = nullptr;
+    godot::CollisionShape3D* shape_ = nullptr;
+    godot::Vector3 region_center_;
+    bool dirty_ = true;
+    float last_mesh_ms_ = 0.0f;
 };
 
 } // namespace manifold_godot

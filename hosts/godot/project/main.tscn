@@ -1,7 +1,45 @@
 [gd_scene format=3]
 
+[ext_resource type="Script" path="res://player.gd" id="1_player"]
+
+[sub_resource type="StandardMaterial3D" id="Terrain"]
+albedo_color = Color(0.33, 0.45, 0.24, 1)
+roughness = 0.9
+
+[sub_resource type="CapsuleShape3D" id="PlayerShape"]
+radius = 0.4
+height = 1.8
+
+[sub_resource type="ProceduralSkyMaterial" id="SkyMaterial"]
+
+[sub_resource type="Sky" id="Sky"]
+sky_material = SubResource("SkyMaterial")
+
+[sub_resource type="Environment" id="Environment"]
+background_mode = 2
+sky = SubResource("Sky")
+ambient_light_source = 3
+tonemap_mode = 2
+
 [node name="Main" type="Node3D"]
 
-[node name="ManifoldWorld" type="ManifoldWorld" parent="."]
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment")
 
-[node name="Camera3D" type="Camera3D" parent="."]
+[node name="Sun" type="DirectionalLight3D" parent="."]
+rotation = Vector3(-0.9, 0.6, 0)
+shadow_enabled = true
+
+[node name="ManifoldWorld" type="ManifoldWorld" parent="."]
+viewer_path = NodePath("../Player")
+material = SubResource("Terrain")
+
+[node name="Player" type="CharacterBody3D" parent="."]
+script = ExtResource("1_player")
+world_path = NodePath("../ManifoldWorld")
+
+[node name="Shape" type="CollisionShape3D" parent="Player"]
+shape = SubResource("PlayerShape")
+
+[node name="Camera3D" type="Camera3D" parent="Player"]
+position = Vector3(0, 0.7, 0)

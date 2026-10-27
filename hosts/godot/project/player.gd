@@ -1,0 +1,99 @@
+extends CharacterBody3D
+## Walks on a Manifold planet: gravity points at the planet centre, and the
+## body keeps itself upright against the local "up".
+##
+## Mouse looks (click to capture, Esc to release), WASD moves, Space jumps,
+## left click carves where you look.
+##
+## Run with `-- --selftest` to check headless that the player lands on the
+## mesh and falls into a hole carved beneath it; prints SELFTEST PASS/FAIL.
+
+@export var world_path: NodePath
+@export var walk_speed := 6.0
+@export var jump_speed := 5.0
+@export var gravity := 9.8
+@export var mouse_sensitivity := 0.003
+@export var carve_radius := 3.0
+
+@onready var world := get_node(world_path)
+@onready var camera: Camera3D = $Camera3D
+
+var _selftest := "--selftest" in OS.get_cmdline_user_args()
+var _frame := 0
+var _landed_at := Vector3.ZERO
+
+
+func _ready() -> void:
+	var ground: Vector3 = world.surface_point(Vector3.UP)
+	global_position = ground + world.up_at(ground) * 2.0
+	world.update_region(global_position)
+	if not _selftest:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	var captured := Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+	if event is InputEventMouseMotion and captured:
+		rotate_object_local(Vector3.UP, -event.relative.x * mouse_sensitivity)
+		camera.rotation.x = clampf(camera.rotation.x - event.relative.y * mouse_sensitivity, -1.5, 1.5)
+	elif event is InputEventMouseButton and event.pressed:
+		if not captured:
+			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		elif event.button_index == MOUSE_BUTTON_LEFT:
+			world.carve_ray(camera.global_position, -camera.global_basis.z, 200.0, carve_radius)
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+
+func _physics_process(delta: float) -> void:
+	var up: Vector3 = world.up_at(global_position)
+	up_direction = up
+	_stand_upright(up)
+
+	var input := Vector2(
+		float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)),
+		float(Input.is_physical_key_pressed(KEY_S)) - float(Input.is_physical_key_pressed(KEY_W)))
+	var move := (global_basis.x * input.x + global_basis.z * input.y).normalized() * walk_speed
+
+	var rise := velocity.dot(up)
+	if is_on_floor():
+		rise = jump_speed if Input.is_physical_key_pressed(KEY_SPACE) else 0.0
+	rise -= gravity * delta
+	velocity = move + up * rise
+	move_and_slide()
+
+	if _selftest:
+		_selftest_step(up)
+
+
+# Turns the body so its y axis is `up`, keeping its heading.
+func _stand_upright(up: Vector3) -> void:
+	var forward := global_basis.z - up * global_basis.z.dot(up)
+	if forward.length_squared() < 1e-6:
+		forward = up.cross(global_basis.x)
+	forward = forward.normalized()
+	global_basis = Basis(up.cross(forward), up, forward).orthonormalized()
+
+
+func _selftest_step(up: Vector3) -> void:
+	_frame += 1
+	if _frame == 90:
+		# 1.5 s after spawning 2 m up, the player should be standing on the mesh.
+		var to_ground: float = world.raycast(global_position, -up, 50.0)
+		print("SELFTEST landed: on_floor=%s ground %.2f m below centre, mesh %.1f ms" % [
+			is_on_floor(), to_ground, world.get_last_mesh_ms()])
+		if not is_on_floor() or to_ground < 0.5 or to_ground > 1.5:
+			_selftest_finish(false, "did not land on the mesh")
+			return
+		_landed_at = global_position
+		world.carve_ray(global_position, -up, 50.0, 4.0)
+	elif _frame == 210:
+		# The carve opened a bowl beneath the player, who should have dropped into it.
+		var drop := (_landed_at - global_position).dot(up)
+		print("SELFTEST after carve: on_floor=%s dropped %.2f m" % [is_on_floor(), drop])
+		_selftest_finish(is_on_floor() and drop > 2.0, "did not fall into the carved hole")
+
+
+func _selftest_finish(passed: bool, reason: String) -> void:
+	print("SELFTEST PASS" if passed else "SELFTEST FAIL: " + reason)
+	get_tree().quit(0 if passed else 1)

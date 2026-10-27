@@ -57,10 +57,22 @@ if(MANIFOLD_BUILD_TESTS AND DEFINED ENV{GODOT})
   add_test(NAME godot_extension_loads
     COMMAND $ENV{GODOT} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR} --quit-after 10
   )
-  set_tests_properties(godot_import godot_extension_loads PROPERTIES FIXTURES_REQUIRED godot_project)
+  # The player lands on the mesh through Jolt, then falls into a hole carved
+  # beneath it (carve -> remesh -> new collision shape); see player.gd.
+  add_test(NAME godot_player_selftest
+    COMMAND $ENV{GODOT} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR} -- --selftest
+  )
+  set_tests_properties(godot_import godot_extension_loads godot_player_selftest PROPERTIES
+    FIXTURES_REQUIRED godot_project
+  )
+  set_tests_properties(godot_extension_loads godot_player_selftest PROPERTIES DEPENDS godot_import)
   set_tests_properties(godot_extension_loads PROPERTIES
-    DEPENDS godot_import
     PASS_REGULAR_EXPRESSION "Manifold API v[0-9]+ ready"
     FAIL_REGULAR_EXPRESSION "ERROR|Can't open dynamic library"
+  )
+  set_tests_properties(godot_player_selftest PROPERTIES
+    PASS_REGULAR_EXPRESSION "SELFTEST PASS"
+    FAIL_REGULAR_EXPRESSION "SELFTEST FAIL|ERROR"
+    TIMEOUT 60
   )
 endif()
