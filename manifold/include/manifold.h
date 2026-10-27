@@ -77,8 +77,17 @@ typedef struct mf_carve_grid {
 MF_API uint32_t mf_api_version(void);
 MF_API void mf_default_planet_params(mf_planet_params* out_params);
 
+/* Threads: functions taking a const mf_context* only read it, so any number of
+ * them may run concurrently on the same context. Functions taking a non-const
+ * mf_context* modify it and must not overlap any other call on that context.
+ * To mesh or query on a worker while the main thread keeps carving, give the
+ * worker an mf_clone. */
+
 /* params may be NULL to use the defaults. */
 MF_API mf_result mf_create(const mf_planet_params* params, mf_context** out_ctx);
+/* An independent copy of ctx (planet and carves); later changes to either
+ * don't affect the other. */
+MF_API mf_result mf_clone(const mf_context* ctx, mf_context** out_ctx);
 MF_API void mf_destroy(mf_context* ctx);
 
 MF_API mf_result mf_get_planet_params(const mf_context* ctx, mf_planet_params* out_params);

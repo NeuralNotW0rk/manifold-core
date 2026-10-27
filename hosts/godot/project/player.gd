@@ -21,6 +21,7 @@ extends CharacterBody3D
 var _selftest := "--selftest" in OS.get_cmdline_user_args()
 var _frame := 0
 var _landed_at := Vector3.ZERO
+var _saw_background_remesh := false
 
 
 func _ready() -> void:
@@ -87,11 +88,18 @@ func _selftest_step(up: Vector3) -> void:
 			return
 		_landed_at = global_position
 		world.carve_ray(global_position, -up, 50.0, 4.0)
+	elif _frame < 210:
+		_saw_background_remesh = _saw_background_remesh or world.is_remeshing()
 	elif _frame == 210:
-		# The carve opened a bowl beneath the player, who should have dropped into it.
+		# The carve opened a bowl beneath the player, who should have dropped
+		# into it once the background remesh landed.
 		var drop := (_landed_at - global_position).dot(up)
-		print("SELFTEST after carve: on_floor=%s dropped %.2f m" % [is_on_floor(), drop])
-		_selftest_finish(is_on_floor() and drop > 2.0, "did not fall into the carved hole")
+		print("SELFTEST after carve: on_floor=%s dropped %.2f m, remeshed in the background %s (%.1f ms on the worker, %.1f ms to install)" % [
+			is_on_floor(), drop, _saw_background_remesh, world.get_last_mesh_ms(), world.get_last_install_ms()])
+		if not _saw_background_remesh:
+			_selftest_finish(false, "the carve was not remeshed in the background")
+		else:
+			_selftest_finish(is_on_floor() and drop > 2.0, "did not fall into the carved hole")
 
 
 func _selftest_finish(passed: bool, reason: String) -> void:

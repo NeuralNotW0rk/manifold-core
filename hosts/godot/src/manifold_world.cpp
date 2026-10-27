@@ -4,10 +4,13 @@
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/image_texture.hpp>
 #include <godot_cpp/classes/time.hpp>
+#include <godot_cpp/classes/worker_thread_pool.hpp>
 #include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/variant/callable_method_pointer.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <vector>
@@ -53,6 +56,7 @@ ManifoldWorld::ManifoldWorld()
 
 ManifoldWorld::~ManifoldWorld()
 {
+    collect_finished_job(true); // a worker may still be meshing a clone
     mf_destroy(context_);
 }
 
@@ -131,62 +135,122 @@ void ManifoldWorld::update_region(const Vector3& position)
 {
     if (!context_ || !mesh_instance_)
         return;
+    collect_finished_job(false);
     const Vector3 local = to_local(position);
-    if (dirty_ || local.distance_to(region_center_) > cell_size_ * float(cells_) * 0.25f)
-        remesh(local);
-}
+    if (!dirty_ && has_mesh_ && local.distance_to(region_center_) <= cell_size_ * float(cells_) * 0.25f)
+        return;
 
-void ManifoldWorld::remesh(const Vector3& center)
-{
-    const uint64_t start = godot::Time::get_singleton()->get_ticks_usec();
-    const float extent = cell_size_ * float(cells_);
-    const float snap = cell_size_ * kSnapCells;
-    mf_mesh_params params{};
-    for (int a = 0; a < 3; ++a)
-        params.origin[a] = std::floor((center[a] - 0.5f * extent) / snap) * snap;
-    params.cell_size = cell_size_;
-    params.cells[0] = params.cells[1] = params.cells[2] = static_cast<uint32_t>(cells_);
-
-    mf_mesh* mesh = nullptr;
-    mf_mesh_data data{};
-    if (mf_mesh_region(context_, &params, &mesh) != MF_OK || mf_mesh_get(mesh, &data) != MF_OK) {
-        godot::UtilityFunctions::push_error("ManifoldWorld: mf_mesh_region failed");
-        mf_mesh_destroy(mesh);
+    if (!has_mesh_) {
+        // Nothing to stand on yet: build the first mesh in place, so physics
+        // has ground under the player from the first frame.
+        collect_finished_job(true);
+        std::unique_ptr<MeshJob> job = make_job(local);
+        if (job) {
+            dirty_ = false;
+            run_job(*job);
+            install_job(*job);
+        }
         return;
     }
+    if (task_id_ >= 0)
+        return; // one remesh at a time; this one is re-checked when it lands
 
-    godot::PackedVector3Array vertices;
-    godot::PackedVector3Array normals;
-    godot::PackedInt32Array indices;
-    godot::PackedVector3Array faces; // one entry per triangle corner, for the collision shape
-    vertices.resize(data.vertex_count);
-    normals.resize(data.vertex_count);
-    indices.resize(data.index_count);
-    faces.resize(data.index_count);
-    for (uint32_t i = 0; i < data.vertex_count; ++i) {
-        const float* p = data.positions + 3 * i;
-        const float* n = data.normals + 3 * i;
-        vertices.set(i, Vector3(p[0], p[1], p[2]));
-        normals.set(i, Vector3(n[0], n[1], n[2]));
+    job_ = make_job(local);
+    if (!job_)
+        return;
+    dirty_ = false; // the clone holds the carves up to now; later ones set dirty_ again
+    task_id_ = godot::WorkerThreadPool::get_singleton()->add_task(
+        callable_mp(this, &ManifoldWorld::run_pending_job), false, "Manifold remesh");
+}
+
+std::unique_ptr<ManifoldWorld::MeshJob> ManifoldWorld::make_job(const Vector3& center) const
+{
+    auto job = std::make_unique<MeshJob>();
+    if (mf_clone(context_, &job->context) != MF_OK) {
+        godot::UtilityFunctions::push_error("ManifoldWorld: mf_clone failed");
+        return nullptr;
     }
-    for (uint32_t t = 0; t + 2 < data.index_count; t += 3) {
-        for (int c = 0; c < 3; ++c) {
-            const uint32_t v = data.indices[t + kGodotWinding[c]];
-            indices.set(t + c, static_cast<int32_t>(v));
-            faces.set(t + c, vertices[v]);
+    const float extent = cell_size_ * float(cells_);
+    const float snap = cell_size_ * kSnapCells;
+    for (int a = 0; a < 3; ++a)
+        job->params.origin[a] = std::floor((center[a] - 0.5f * extent) / snap) * snap;
+    job->params.cell_size = cell_size_;
+    job->params.cells[0] = job->params.cells[1] = job->params.cells[2] = static_cast<uint32_t>(cells_);
+    job->center = center;
+    return job;
+}
+
+// Meshes the job's clone and converts the result to Godot arrays. Touches
+// nothing but the job, so it can run on any thread.
+void ManifoldWorld::run_job(MeshJob& job)
+{
+    const auto start = std::chrono::steady_clock::now();
+    mf_mesh* mesh = nullptr;
+    mf_mesh_data data{};
+    job.ok = mf_mesh_region(job.context, &job.params, &mesh) == MF_OK && mf_mesh_get(mesh, &data) == MF_OK;
+    if (job.ok) {
+        job.vertices.resize(data.vertex_count);
+        job.normals.resize(data.vertex_count);
+        job.indices.resize(data.index_count);
+        job.faces.resize(data.index_count);
+        Vector3* vertices = job.vertices.ptrw();
+        Vector3* normals = job.normals.ptrw();
+        int32_t* indices = job.indices.ptrw();
+        Vector3* faces = job.faces.ptrw();
+        for (uint32_t i = 0; i < data.vertex_count; ++i) {
+            const float* p = data.positions + 3 * i;
+            const float* n = data.normals + 3 * i;
+            vertices[i] = Vector3(p[0], p[1], p[2]);
+            normals[i] = Vector3(n[0], n[1], n[2]);
+        }
+        for (uint32_t t = 0; t + 2 < data.index_count; t += 3) {
+            for (int c = 0; c < 3; ++c) {
+                const uint32_t v = data.indices[t + kGodotWinding[c]];
+                indices[t + c] = static_cast<int32_t>(v);
+                faces[t + c] = vertices[v];
+            }
         }
     }
     mf_mesh_destroy(mesh);
+    job.ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
 
-    if (data.index_count == 0) {
+void ManifoldWorld::run_pending_job()
+{
+    run_job(*job_);
+}
+
+void ManifoldWorld::collect_finished_job(bool wait)
+{
+    if (task_id_ < 0)
+        return;
+    auto* pool = godot::WorkerThreadPool::get_singleton();
+    if (!wait && !pool->is_task_completed(task_id_))
+        return;
+    pool->wait_for_task_completion(task_id_); // also releases the task
+    task_id_ = -1;
+    if (mesh_instance_ && job_)
+        install_job(*job_);
+    job_.reset();
+}
+
+// Hands a finished mesh to the renderer and to physics. Main thread only.
+void ManifoldWorld::install_job(const MeshJob& job)
+{
+    if (!job.ok) {
+        godot::UtilityFunctions::push_error("ManifoldWorld: mf_mesh_region failed");
+        return;
+    }
+    const uint64_t start = godot::Time::get_singleton()->get_ticks_usec();
+    if (job.indices.is_empty()) {
         mesh_instance_->set_mesh(nullptr);
         shape_->set_disabled(true);
     } else {
         godot::Array arrays;
         arrays.resize(godot::Mesh::ARRAY_MAX);
-        arrays[godot::Mesh::ARRAY_VERTEX] = vertices;
-        arrays[godot::Mesh::ARRAY_NORMAL] = normals;
-        arrays[godot::Mesh::ARRAY_INDEX] = indices;
+        arrays[godot::Mesh::ARRAY_VERTEX] = job.vertices;
+        arrays[godot::Mesh::ARRAY_NORMAL] = job.normals;
+        arrays[godot::Mesh::ARRAY_INDEX] = job.indices;
         godot::Ref<godot::ArrayMesh> array_mesh;
         array_mesh.instantiate();
         array_mesh->add_surface_from_arrays(godot::Mesh::PRIMITIVE_TRIANGLES, arrays);
@@ -196,14 +260,14 @@ void ManifoldWorld::remesh(const Vector3& center)
 
         godot::Ref<godot::ConcavePolygonShape3D> collision;
         collision.instantiate();
-        collision->set_faces(faces);
+        collision->set_faces(job.faces);
         shape_->set_shape(collision);
         shape_->set_disabled(false);
     }
-
-    region_center_ = center;
-    dirty_ = false;
-    last_mesh_ms_ = float(godot::Time::get_singleton()->get_ticks_usec() - start) * 0.001f;
+    region_center_ = job.center;
+    has_mesh_ = true;
+    last_mesh_ms_ = job.ms;
+    last_install_ms_ = float(godot::Time::get_singleton()->get_ticks_usec() - start) * 0.001f;
 }
 
 bool ManifoldWorld::carve_ray(const Vector3& from, const Vector3& direction, float max_distance, float radius)
@@ -301,6 +365,8 @@ void ManifoldWorld::_bind_methods()
     ClassDB::bind_method(D_METHOD("surface_point", "direction"), &ManifoldWorld::surface_point);
     ClassDB::bind_method(D_METHOD("up_at", "position"), &ManifoldWorld::up_at);
     ClassDB::bind_method(D_METHOD("get_last_mesh_ms"), &ManifoldWorld::get_last_mesh_ms);
+    ClassDB::bind_method(D_METHOD("get_last_install_ms"), &ManifoldWorld::get_last_install_ms);
+    ClassDB::bind_method(D_METHOD("is_remeshing"), &ManifoldWorld::is_remeshing);
 
     ClassDB::bind_method(D_METHOD("set_viewer_path", "path"), &ManifoldWorld::set_viewer_path);
     ClassDB::bind_method(D_METHOD("get_viewer_path"), &ManifoldWorld::get_viewer_path);

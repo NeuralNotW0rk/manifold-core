@@ -436,6 +436,21 @@ mf_result mf_create(const mf_planet_params* params, mf_context** out_ctx)
     return MF_OK;
 }
 
+mf_result mf_clone(const mf_context* ctx, mf_context** out_ctx)
+{
+    if (!out_ctx)
+        return MF_ERROR_INVALID_ARGUMENT;
+    *out_ctx = nullptr;
+    if (!ctx)
+        return MF_ERROR_INVALID_ARGUMENT;
+    try {
+        *out_ctx = new mf_context(*ctx);
+    } catch (const std::bad_alloc&) {
+        return MF_ERROR_OUT_OF_MEMORY;
+    }
+    return MF_OK;
+}
+
 void mf_destroy(mf_context* ctx)
 {
     delete ctx;

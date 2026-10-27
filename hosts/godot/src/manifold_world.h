@@ -11,6 +11,8 @@
 #include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/static_body3d.hpp>
 
+#include <memory>
+
 namespace manifold_godot {
 
 // A Manifold world in a Godot scene. Owns an mf_context and reaches Manifold
@@ -18,7 +20,9 @@ namespace manifold_godot {
 //
 // Around the node at viewer_path it keeps a mesh of the surface (given to
 // Godot's physics as a concave collision shape), remeshing when the viewer
-// moves a quarter of the region or the carves change.
+// moves a quarter of the region or the carves change. Remeshing runs on
+// Godot's WorkerThreadPool against an mf_clone of the context, so the main
+// thread only installs the finished mesh; the first mesh is built in place.
 //
 // With a raymarch_material (terrain.gdshader), that shader draws the whole
 // planet and the mesh only casts shadows; ManifoldWorld keeps the shader's
@@ -45,7 +49,10 @@ public:
     godot::Vector3 surface_point(const godot::Vector3& direction) const;
     // Away from the planet centre: the way to point gravity.
     godot::Vector3 up_at(const godot::Vector3& position) const;
+    // Time the last remesh took on its worker, and on the main thread to install.
     float get_last_mesh_ms() const { return last_mesh_ms_; }
+    float get_last_install_ms() const { return last_install_ms_; }
+    bool is_remeshing() const { return task_id_ >= 0; }
 
     void set_viewer_path(const godot::NodePath& path) { viewer_path_ = path; }
     godot::NodePath get_viewer_path() const { return viewer_path_; }
@@ -62,7 +69,26 @@ protected:
     static void _bind_methods();
 
 private:
-    void remesh(const godot::Vector3& center);
+    // One remesh. Built on the main thread, run on any thread, installed on
+    // the main thread.
+    struct MeshJob {
+        mf_context* context = nullptr; // a clone, owned by the job
+        mf_mesh_params params{};
+        godot::Vector3 center;
+        bool ok = false;
+        godot::PackedVector3Array vertices;
+        godot::PackedVector3Array normals;
+        godot::PackedInt32Array indices;
+        godot::PackedVector3Array faces; // one entry per triangle corner, for the collision shape
+        float ms = 0.0f;
+        ~MeshJob() { mf_destroy(context); }
+    };
+    std::unique_ptr<MeshJob> make_job(const godot::Vector3& center) const;
+    static void run_job(MeshJob& job);
+    void install_job(const MeshJob& job);
+    void run_pending_job(); // WorkerThreadPool entry point
+    void collect_finished_job(bool wait);
+
     void update_raymarch_material();
     godot::Vector3 planet_center() const;
 
@@ -78,8 +104,12 @@ private:
     godot::StaticBody3D* body_ = nullptr;
     godot::CollisionShape3D* shape_ = nullptr;
     godot::Vector3 region_center_;
+    bool has_mesh_ = false;
     bool dirty_ = true;
+    std::unique_ptr<MeshJob> job_;
+    int64_t task_id_ = -1;
     float last_mesh_ms_ = 0.0f;
+    float last_install_ms_ = 0.0f;
 };
 
 } // namespace manifold_godot

@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <map>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -692,6 +694,69 @@ void testMeshSkipsAndRejects(mf_context* ctx)
     mf_mesh_destroy(nullptr);
 }
 
+size_t meshVertexCount(const mf_context* ctx, const mf_mesh_params& params)
+{
+    mf_mesh* mesh = nullptr;
+    mf_mesh_data data{};
+    if (mf_mesh_region(ctx, &params, &mesh) != MF_OK || mf_mesh_get(mesh, &data) != MF_OK)
+        return SIZE_MAX;
+    const size_t count = data.vertex_count;
+    mf_mesh_destroy(mesh);
+    return count;
+}
+
+void testCloneAndThreads(mf_context* ctx)
+{
+    Vec3 ground;
+    EXPECT(surfacePoint(ctx, normalize({0.6f, 1.0f, -0.3f}), ground));
+    const mf_carve first = {{ground.x, ground.y, ground.z}, 3.0f};
+    EXPECT(mf_carve_add(ctx, &first) == MF_OK);
+
+    // A clone starts equal and then goes its own way.
+    mf_context* clone = nullptr;
+    EXPECT(mf_clone(ctx, &clone) == MF_OK && clone);
+    if (!clone)
+        return;
+    EXPECT(mf_carve_count(clone) == 1);
+    const Vec3 below = ground + normalize({0.6f, 1.0f, -0.3f}) * -6.0f;
+    const float before = sde(clone, below);
+    const mf_carve second = {{below.x, below.y, below.z}, 2.0f};
+    EXPECT(mf_carve_add(ctx, &second) == MF_OK);
+    EXPECT(sde(ctx, below) > 0.0f);     // carved in the original...
+    EXPECT(sde(clone, below) == before); // ...not in the clone
+    EXPECT(mf_carve_count(clone) == 1);
+
+    // Meshing a clone on workers while the main thread keeps carving the
+    // original, and two workers sharing one context (const calls may overlap).
+    const mf_mesh_params params = {{ground.x - 8.0f, ground.y - 8.0f, ground.z - 8.0f}, 0.5f, {32, 32, 32}};
+    const size_t expected = meshVertexCount(clone, params);
+    EXPECT(expected > 0 && expected != SIZE_MAX);
+    int mismatches[2] = {0, 0};
+    std::thread workers[2];
+    for (int w = 0; w < 2; ++w)
+        workers[w] = std::thread([&, w] {
+            for (int i = 0; i < 10; ++i)
+                mismatches[w] += meshVertexCount(clone, params) != expected;
+        });
+    Rng rng;
+    for (int i = 0; i < 50; ++i) {
+        const Vec3 c = ground + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 10.0f;
+        const mf_carve carve = {{c.x, c.y, c.z}, 1.0f + rng.next() * 2.0f};
+        EXPECT(mf_carve_add(ctx, &carve) == MF_OK);
+    }
+    for (std::thread& t : workers)
+        t.join();
+    EXPECT(mismatches[0] == 0 && mismatches[1] == 0);
+
+    // The clone outlives the original's changes and needs nothing from it.
+    mf_carve_clear(ctx);
+    EXPECT(meshVertexCount(clone, params) == expected);
+    mf_destroy(clone);
+
+    EXPECT(mf_clone(nullptr, &clone) == MF_ERROR_INVALID_ARGUMENT && clone == nullptr);
+    EXPECT(mf_clone(ctx, nullptr) == MF_ERROR_INVALID_ARGUMENT);
+}
+
 void testParams(mf_context* ctx)
 {
     mf_planet_params p;
@@ -746,6 +811,7 @@ int main()
     testMeshClosedVoid(ctx);
     testMeshTerrain(ctx);
     testMeshSkipsAndRejects(ctx);
+    testCloneAndThreads(ctx);
     testParams(ctx);
     mf_destroy(ctx);
 

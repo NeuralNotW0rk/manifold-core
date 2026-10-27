@@ -110,6 +110,6 @@ for an engine-agnostic core, with an engine spike added before ML.
    Raymarching inside the cells as proxies was slower than the fullscreen pass for
    this planet (see the `experiment/cell-proxies` branch); revisit for fractals.
 3. Physics bubble: Surface Nets mesher (`mf_mesh_region`) ✓; Jolt mesh shapes, job thread
-4. Engine spike: Godot host with mesh collision (Jolt) ✓ and the planet raymarched
-   from the shared headers ✓; remeshing off the main thread
+4. Engine spike: Godot host with mesh collision (Jolt) ✓, the planet raymarched
+   from the shared headers ✓, and remeshing on a worker thread ✓
 5. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk
