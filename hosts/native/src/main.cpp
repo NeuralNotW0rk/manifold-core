@@ -184,7 +184,8 @@ int run()
         cam.position.y = std::max(cam.position.y, ground);
 
         const float time = static_cast<float>(now - start) * 1e-9f;
-        renderer.drawFrame(buildFrameConstants(cam, terrain, renderer.aspect(), time));
+        renderer.drawFrame(buildFrameConstants(cam, terrain, renderer.aspect(), time),
+                           mf_carve_data(manifold), mf_carve_count(manifold));
 
         ++fpsFrames;
         if (now - fpsWindowStart >= 500'000'000) {

@@ -2,6 +2,8 @@
 
 #include <volk.h>
 
+#include <manifold.h>
+
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -20,7 +22,8 @@ public:
     Renderer& operator=(const Renderer&) = delete;
 
     void onResize() { swapchainDirty_ = true; }
-    void drawFrame(const FrameConstants& constants);
+    // carves is mf_carve_data(); the renderer copies it, so it may change after this returns.
+    void drawFrame(const FrameConstants& constants, const mf_carve* carves, uint32_t carveCount);
 
     float aspect() const;
     const char* deviceName() const { return deviceName_.data(); }
@@ -33,6 +36,14 @@ private:
         VkCommandBuffer cmd = VK_NULL_HANDLE;
         VkSemaphore imageAcquired = VK_NULL_HANDLE;
         VkFence inFlight = VK_NULL_HANDLE;
+
+        // Host-visible copy of the carves, read by the shader through its device address.
+        // One per frame in flight so uploading never races a frame the GPU is still drawing.
+        VkBuffer carveBuffer = VK_NULL_HANDLE;
+        VkDeviceMemory carveMemory = VK_NULL_HANDLE;
+        void* carveMapped = nullptr;
+        VkDeviceAddress carveAddress = 0;
+        uint32_t carveCapacity = 0;
     };
 
     void createInstance();
@@ -43,6 +54,8 @@ private:
     void destroySwapchainResources();
     void createPipeline(const std::filesystem::path& spirvPath);
     void createFrames();
+    void reserveCarves(Frame& f, uint32_t count);
+    void destroyCarves(Frame& f);
     void record(VkCommandBuffer cmd, uint32_t imageIndex, const FrameConstants& constants);
 
     SDL_Window* window_;

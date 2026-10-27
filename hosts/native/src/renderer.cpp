@@ -7,6 +7,7 @@
 #include <SDL3/SDL_vulkan.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstring>
 #include <fstream>
 #include <stdexcept>
@@ -100,6 +101,7 @@ Renderer::~Renderer()
     if (device_) {
         vkDeviceWaitIdle(device_);
         for (Frame& f : frames_) {
+            destroyCarves(f);
             vkDestroyFence(device_, f.inFlight, nullptr);
             vkDestroySemaphore(device_, f.imageAcquired, nullptr);
             vkDestroyCommandPool(device_, f.pool, nullptr);
@@ -220,7 +222,12 @@ void Renderer::createDevice()
     queueInfo.queueCount = 1;
     queueInfo.pQueuePriorities = &priority;
 
+    // Buffer device addresses are mandatory in 1.3, so no support check is needed.
+    VkPhysicalDeviceVulkan12Features features12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    features12.bufferDeviceAddress = VK_TRUE;
+
     VkPhysicalDeviceVulkan13Features features13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+    features13.pNext = &features12;
     features13.dynamicRendering = VK_TRUE;
     features13.synchronization2 = VK_TRUE;
 
@@ -436,13 +443,77 @@ void Renderer::createFrames()
     }
 }
 
-void Renderer::drawFrame(const FrameConstants& constants)
+void Renderer::reserveCarves(Frame& f, uint32_t count)
+{
+    if (count <= f.carveCapacity)
+        return;
+    destroyCarves(f);
+    const uint32_t capacity = std::max(64u, std::bit_ceil(count));
+
+    VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bufferInfo.size = static_cast<VkDeviceSize>(capacity) * sizeof(mf_carve);
+    bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+    bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    VK_CHECK(vkCreateBuffer(device_, &bufferInfo, nullptr, &f.carveBuffer));
+
+    VkMemoryRequirements reqs;
+    vkGetBufferMemoryRequirements(device_, f.carveBuffer, &reqs);
+    VkPhysicalDeviceMemoryProperties memProps;
+    vkGetPhysicalDeviceMemoryProperties(physicalDevice_, &memProps);
+    constexpr VkMemoryPropertyFlags wanted = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    uint32_t memoryType = UINT32_MAX;
+    for (uint32_t i = 0; i < memProps.memoryTypeCount; ++i) {
+        if ((reqs.memoryTypeBits & (1u << i)) && (memProps.memoryTypes[i].propertyFlags & wanted) == wanted) {
+            memoryType = i;
+            break;
+        }
+    }
+    if (memoryType == UINT32_MAX)
+        throw std::runtime_error("No host-visible coherent memory for the carve buffer");
+
+    VkMemoryAllocateFlagsInfo flagsInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
+    flagsInfo.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+    VkMemoryAllocateInfo allocInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocInfo.pNext = &flagsInfo;
+    allocInfo.allocationSize = reqs.size;
+    allocInfo.memoryTypeIndex = memoryType;
+    VK_CHECK(vkAllocateMemory(device_, &allocInfo, nullptr, &f.carveMemory));
+    VK_CHECK(vkBindBufferMemory(device_, f.carveBuffer, f.carveMemory, 0));
+    VK_CHECK(vkMapMemory(device_, f.carveMemory, 0, VK_WHOLE_SIZE, 0, &f.carveMapped));
+
+    VkBufferDeviceAddressInfo addressInfo{VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+    addressInfo.buffer = f.carveBuffer;
+    f.carveAddress = vkGetBufferDeviceAddress(device_, &addressInfo);
+    f.carveCapacity = capacity;
+}
+
+void Renderer::destroyCarves(Frame& f)
+{
+    vkDestroyBuffer(device_, f.carveBuffer, nullptr);
+    vkFreeMemory(device_, f.carveMemory, nullptr); // implicitly unmaps
+    f.carveBuffer = VK_NULL_HANDLE;
+    f.carveMemory = VK_NULL_HANDLE;
+    f.carveMapped = nullptr;
+    f.carveAddress = 0;
+    f.carveCapacity = 0;
+}
+
+void Renderer::drawFrame(const FrameConstants& constants, const mf_carve* carves, uint32_t carveCount)
 {
     if (swapchainDirty_ && !recreateSwapchain())
         return;
 
     Frame& f = frames_[frameIndex_];
     VK_CHECK(vkWaitForFences(device_, 1, &f.inFlight, VK_TRUE, UINT64_MAX));
+
+    // This frame's last submission has finished, so its carve buffer is free to rewrite.
+    FrameConstants frameConstants = constants;
+    if (carveCount > 0) {
+        reserveCarves(f, carveCount);
+        std::memcpy(f.carveMapped, carves, carveCount * sizeof(mf_carve));
+        frameConstants.carves = f.carveAddress;
+    }
+    frameConstants.carveCount = carveCount;
 
     uint32_t imageIndex = 0;
     const VkResult acquired = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.imageAcquired,
@@ -456,7 +527,7 @@ void Renderer::drawFrame(const FrameConstants& constants)
     VK_CHECK(vkResetFences(device_, 1, &f.inFlight));
 
     VK_CHECK(vkResetCommandPool(device_, f.pool, 0));
-    record(f.cmd, imageIndex, constants);
+    record(f.cmd, imageIndex, frameConstants);
 
     VkCommandBufferSubmitInfo cmdInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     cmdInfo.commandBuffer = f.cmd;
