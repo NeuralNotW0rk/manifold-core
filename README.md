@@ -3,6 +3,11 @@
 An engine-agnostic core for a procedural exploration game, on its own C++
 stack. The game lives in Manifold; thin hosts render it, collide with it, and play it.
 
+The world is fully 3D: small planets and other shapes on the order of 10 km
+across, such as sphere/Mandelbox hybrids, with overhangs and caves. Today's Y-up
+heightfield is only a starting point, so new interfaces should assume neither an
+up axis nor a grid of 2D chunks.
+
 ## Layout
 
 ```
@@ -59,7 +64,12 @@ startup project. In VS Code, the CMake Tools extension picks up the presets.
 
 ## Roadmap
 
-1. Raymarcher visual spike (this skeleton)
-2. Carves on the GPU (upload `mf_carve_data` as a storage buffer), primitive proxies
+The phases follow [docs/spec.md](docs/spec.md), the original UE5 spec, reinterpreted
+for an engine-agnostic core.
+
+1. Raymarcher visual spike ✓
+2. Primitive proxies and CSG carves: carves on the GPU ✓; surface cells (an octree
+   over the SDE marking where surface can exist) that hosts rasterize and raymarch
+   inside, writing depth; carve operation types
 3. Physics bubble: Surface Nets over `mf_sde_eval_batch`, Jolt mesh shapes, job thread
 4. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk
