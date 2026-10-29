@@ -145,6 +145,14 @@ multiple of the cell size (1 by default). In the caves inside Mandelbox and
 the snow stadium this meshes 2.4x faster at 0.5 m cells and draws about 30%
 faster; Butterweed, which shrinks only 1.5x per pass, gains 1.2-1.4x.
 
+The raymarched view also darkens hollows with ambient occlusion taken from
+the distance field: five samples step out along the surface normal, and
+wherever the field says a surface is nearer than the sample, something is
+overhead. Its reach scales with distance from the camera, and the outer
+samples run at coarse detail, so it costs about 0.1-0.4 ms a frame at 720p.
+Without it, pixel-sized fractal bumps lit by the sun read as speckle;
+ManifoldWorld's `ambient_occlusion` sets its strength (1 by default, 0 off).
+
 Fractals reach shaders in one of two ways (see `manifold/shared/sde_fractal.h`):
 `sde_fractal_interpreter.h` reads the steps from a buffer and runs any fractal
 without recompiling, while `mf_fractal_source` writes the same calls with the
@@ -192,5 +200,6 @@ for an engine-agnostic core, with an engine spike added before ML.
    (replace, union, subtract, intersect, rounded joins) ✓; Voronoi regions, each
    the planet or its own copy of the fractal (turned, scaled, anchored by seed),
    morphing across bands ✓; detail by distance (iterations stop at a pixel's or a
-   cell's size, blending levels) ✓; next, lighting the caves inside fractals
+   cell's size, blending levels) ✓; ambient occlusion ✓; next, lighting
+   the caves inside fractals
 6. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

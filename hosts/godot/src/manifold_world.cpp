@@ -110,6 +110,7 @@ void ManifoldWorld::update_raymarch_material()
     mf_get_planet_params(context_, &planet);
     auto& m = *draw_material_.ptr();
     m.set_shader_parameter("detail_pixels", draw_detail_);
+    m.set_shader_parameter("ao_strength", ambient_occlusion_);
     m.set_shader_parameter("planet_center", Vector3(planet.center[0], planet.center[1], planet.center[2]));
     m.set_shader_parameter("planet_radius", planet.radius);
     m.set_shader_parameter("planet_amplitude", planet.amplitude);
@@ -548,6 +549,12 @@ void ManifoldWorld::set_draw_detail(float pixels)
     update_raymarch_material();
 }
 
+void ManifoldWorld::set_ambient_occlusion(float strength)
+{
+    ambient_occlusion_ = std::clamp(strength, 0.0f, 1.0f);
+    update_raymarch_material();
+}
+
 void ManifoldWorld::set_material(const godot::Ref<godot::Material>& material)
 {
     material_ = material;
@@ -602,6 +609,8 @@ void ManifoldWorld::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_mesh_detail"), &ManifoldWorld::get_mesh_detail);
     ClassDB::bind_method(D_METHOD("set_draw_detail", "pixels"), &ManifoldWorld::set_draw_detail);
     ClassDB::bind_method(D_METHOD("get_draw_detail"), &ManifoldWorld::get_draw_detail);
+    ClassDB::bind_method(D_METHOD("set_ambient_occlusion", "strength"), &ManifoldWorld::set_ambient_occlusion);
+    ClassDB::bind_method(D_METHOD("get_ambient_occlusion"), &ManifoldWorld::get_ambient_occlusion);
     ClassDB::bind_method(D_METHOD("set_material", "material"), &ManifoldWorld::set_material);
     ClassDB::bind_method(D_METHOD("get_material"), &ManifoldWorld::get_material);
     ClassDB::bind_method(D_METHOD("set_raymarch_material", "material"), &ManifoldWorld::set_raymarch_material);
@@ -628,6 +637,8 @@ void ManifoldWorld::_bind_methods()
                  "set_mesh_detail", "get_mesh_detail");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "draw_detail", godot::PROPERTY_HINT_RANGE, "0,8,0.1,suffix:px"),
                  "set_draw_detail", "get_draw_detail");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "ambient_occlusion", godot::PROPERTY_HINT_RANGE, "0,1,0.05"),
+                 "set_ambient_occlusion", "get_ambient_occlusion");
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", godot::PROPERTY_HINT_RESOURCE_TYPE, "Material"),
                  "set_material", "get_material");
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "raymarch_material", godot::PROPERTY_HINT_RESOURCE_TYPE,

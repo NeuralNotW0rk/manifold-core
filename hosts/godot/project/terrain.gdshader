@@ -39,6 +39,12 @@ uniform float max_distance = 20000.0;
 // sde_fractal.h), which keeps them from sparkling and saves iterations far
 // away; 0 draws every iteration everywhere. ManifoldWorld.draw_detail sets it.
 uniform float detail_pixels = 1.0;
+// Ambient occlusion from the distance field: 0 turns it off, 1 is full
+// strength. ao_radius is how far out it looks, as a fraction of the
+// distance to the camera, so crevices read alike near and far.
+// ManifoldWorld.ambient_occlusion sets the strength.
+uniform float ao_strength = 1.0;
+uniform float ao_radius = 0.04;
 
 struct SdeCarveGrid
 {
@@ -147,6 +153,27 @@ vec3 sde_normal(vec3 p, float e, float detail)
                    + k.yxy * map(p + k.yxy * e, detail) + k.xxx * map(p + k.xxx * e, detail));
 }
 
+// How enclosed the surface at p is, from 1 (open) down to 0: samples step
+// out along the normal n up to radius metres, and wherever the field says
+// a surface is nearer than the sample is from p, something is overhead.
+// Nearer samples count for more. Each sample only needs detail about its
+// own scale, so the outer ones are cheap. Fractals whose estimate runs
+// well under the true distance read a little darker throughout.
+float sde_ao(vec3 p, vec3 n, float radius, float detail)
+{
+    float occluded = 0.0;
+    float most = 0.0;
+    float weight = 1.0;
+    for (int i = 1; i <= 5; i++) {
+        float h = radius * float(i) / 5.0;
+        float d = map(p + n * h, max(detail, 0.25 * h));
+        occluded += (h - max(d, 0.0)) * weight;
+        most += h * weight;
+        weight *= 0.75;
+    }
+    return clamp(1.0 - ao_strength * occluded / most, 0.0, 1.0);
+}
+
 void vertex()
 {
     // The 2x2 quad covers the screen whatever the camera does.
@@ -191,6 +218,10 @@ void fragment()
 
     ALBEDO = albedo;
     ROUGHNESS = 0.9;
+    if (ao_strength > 0.0) {
+        AO = sde_ao(p, n, max(ao_radius * t, 0.05), footprint * t);
+        AO_LIGHT_AFFECT = 1.0; // nothing else shadows the caves yet
+    }
     NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
     // Godot lights (and shadows) a fragment at VERTEX, which here is the quad
     // in front of the camera; LIGHT_VERTEX moves that to the raymarched hit.
