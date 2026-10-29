@@ -94,9 +94,14 @@ public:
     // raymarched view; 0 draws every iteration everywhere.
     void set_draw_detail(float pixels);
     float get_draw_detail() const { return draw_detail_; }
-    // Strength of the raymarched ambient occlusion, 0 (off) to 1.
+    // Strength of the ambient occlusion sampled along surface normals, 0
+    // (off, the default) to 1.
     void set_ambient_occlusion(float strength);
     float get_ambient_occlusion() const { return ambient_occlusion_; }
+    // Strength of the darkening from how many steps each view ray needed,
+    // which lights caves (with the shader's cave fill), 0 (off) to 1.
+    void set_step_occlusion(float strength);
+    float get_step_occlusion() const { return step_occlusion_; }
     void set_material(const godot::Ref<godot::Material>& material);
     godot::Ref<godot::Material> get_material() const { return material_; }
     void set_raymarch_material(const godot::Ref<godot::ShaderMaterial>& material);
@@ -142,7 +147,8 @@ private:
     int interior_spacing_ = 0;
     float mesh_detail_ = 1.0f;
     float draw_detail_ = 1.0f;
-    float ambient_occlusion_ = 1.0f;
+    float ambient_occlusion_ = 0.0f;
+    float step_occlusion_ = 0.8f;
     godot::Ref<godot::Material> material_;
     godot::Ref<godot::ShaderMaterial> raymarch_material_; // as set; never modified
     godot::Ref<godot::ShaderMaterial> draw_material_;     // the copy the quad draws with

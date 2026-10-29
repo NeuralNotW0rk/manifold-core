@@ -39,21 +39,23 @@ uniform float max_distance = 20000.0;
 // sde_fractal.h), which keeps them from sparkling and saves iterations far
 // away; 0 draws every iteration everywhere. ManifoldWorld.draw_detail sets it.
 uniform float detail_pixels = 1.0;
-// Ambient occlusion from the distance field: 0 turns it off, 1 is full
-// strength. ao_radius is how far out it looks, as a fraction of the
-// distance to the camera, so crevices read alike near and far.
+// Ambient occlusion from samples along the surface normal: 0 turns it off,
+// 1 is full strength. ao_radius is how far out it looks, as a fraction of
+// the distance to the camera, so crevices read alike near and far. Off by
+// default: the step count below reads caves better and costs nothing.
 // ManifoldWorld.ambient_occlusion sets the strength.
-uniform float ao_strength = 1.0;
+uniform float ao_strength = 0.0;
 uniform float ao_radius = 0.04;
 // Cave light, all from the distance field (0 turns each off):
 //   step_occlusion: darker where the view ray needed many steps, which it
-//     does in narrow, cluttered places and grazing past walls.
-//   openness: darker where the space around the surface is small, measured
-//     out to about 80 m, so light gathers in chambers and fades down tunnels.
+//     does in narrow, cluttered places and grazing past walls. Set by
+//     ManifoldWorld.step_occlusion.
+//   openness: darker where the space along the surface normal is small,
+//     out to about 80 m. Off by default, like ao_strength.
 //   sun_shadows: sunlight only where the sun is in view of the surface.
 // The first two dim ambient light, and direct light by ao_light_affect.
-uniform float step_occlusion = 0.5;
-uniform float openness = 1.0;
+uniform float step_occlusion = 0.8;
+uniform float openness = 0.0;
 uniform float sun_shadows = 1.0;
 uniform float shadow_softness = 12.0;
 uniform float ao_light_affect = 0.5;
@@ -202,7 +204,8 @@ float sde_ao(vec3 p, vec3 n, float radius, float detail)
 // How open the space around the surface at p is, from 0 (enclosed) to 1:
 // samples along the normal n at 1, 3, 9, 27 and 81 m, each counting the
 // share of its distance that's clear. In a narrow passage the normal meets
-// the far wall within metres; in a chamber it runs clear.
+// the far wall within metres; in a chamber it runs clear. Pits whose mouths
+// face the normal read as open, though.
 float sde_openness(vec3 p, vec3 n, float detail)
 {
     float open = 0.0;
