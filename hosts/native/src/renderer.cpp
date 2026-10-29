@@ -550,10 +550,18 @@ void Renderer::drawFrame(const FrameConstants& constants, const mf_carve_grid& c
     frameConstants.fractalStepScale = fp.step_scale;
     frameConstants.fractalCombine = fp.combine;
     frameConstants.fractalBlend = fp.blend;
-    frameConstants.fractalRegionSize = fp.region_size;
-    frameConstants.fractalRegionThreshold = fp.region_threshold;
-    frameConstants.fractalRegionTransition = fp.region_transition;
-    frameConstants.fractalRegionSeed = fp.region_seed;
+    const mf_region_params& rp = fp.regions;
+    frameConstants.fractalRegions = rp.enabled;
+    frameConstants.fractalRegionSize = rp.size;
+    frameConstants.fractalRegionFraction = rp.fraction;
+    frameConstants.fractalRegionTransition = rp.transition;
+    frameConstants.fractalRegionSeed = rp.seed;
+    frameConstants.fractalRegionJitter = rp.jitter;
+    frameConstants.fractalRegionWarp = rp.warp;
+    frameConstants.fractalRegionWarpSize = rp.warp_size;
+    frameConstants.fractalRegionAnchor = rp.anchor;
+    frameConstants.fractalRegionRotation = rp.rotation;
+    frameConstants.fractalRegionScaleRange = rp.scale_range;
 
     uint32_t imageIndex = 0;
     const VkResult acquired = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.imageAcquired,

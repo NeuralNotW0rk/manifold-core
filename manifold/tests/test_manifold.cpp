@@ -1323,7 +1323,7 @@ void testCombine(mf_context* ctx)
 
     // Bad ops and blends are rejected and leave the world alone.
     const float before = sde(ctx, ground);
-    params.combine = MF_COMBINE_MORPH + 1;
+    params.combine = MF_COMBINE_INTERSECT + 1;
     EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_ERROR_INVALID_ARGUMENT);
     params.combine = MF_COMBINE_UNION;
     params.blend = -1.0f;
@@ -1337,13 +1337,35 @@ void testCombine(mf_context* ctx)
     mf_destroy(fractalOnly);
 }
 
-// Morph regions: a sphere fractal 150 m above the planet's base radius, so
-// fractal regions are raised plateaus. Far from any band each region is
-// exactly its own world; across bands the estimate stays conservative.
-void testMorph(mf_context* ctx)
+// Whether a and b agree on rock or air, away from the surface (|a| < 1 mm
+// is rounding noise).
+bool sameSide(float a, float b)
+{
+    return std::fabs(a) < 0.001f || (a < 0.0f) == (b < 0.0f);
+}
+
+// How far from center a ray cast at it from `from` metres out lands, or -1
+// on a miss. Hits count within a distance that grows with the ray's length,
+// so compare short rays.
+float landing(const mf_context* ctx, Vec3 center, Vec3 dir, float from = 6000.0f)
+{
+    const Vec3 origin = center + dir * from;
+    const Vec3 toward = dir * -1.0f;
+    float t = 0.0f;
+    if (!mf_raycast(ctx, &origin.x, &toward.x, from, &t))
+        return -1.0f;
+    return from - t;
+}
+
+// Regions: a sphere fractal 60 m above the planet's peaks, so fractal
+// regions are raised plateaus; or a box, so turned copies differ. Each
+// region is its own world, joined across bands, and the estimate stays
+// conservative everywhere.
+void testRegions(mf_context* ctx)
 {
     mf_planet_params planet;
     mf_get_planet_params(ctx, &planet);
+    const Vec3 center{planet.center[0], planet.center[1], planet.center[2]};
     const float plateau = planet.radius + planet.amplitude + 60.0f;
     mf_context* planetOnly = nullptr;
     mf_context* fractalOnly = nullptr;
@@ -1351,66 +1373,148 @@ void testMorph(mf_context* ctx)
     if (!planetOnly || !fractalOnly)
         return;
     const mf_fold sphere = makeFold(MF_SHAPE_SPHERE, {}, 1.0f);
-    mf_fractal_params params = {{planet.center[0], planet.center[1], planet.center[2]}, plateau, 0.0f, 1.0f, 0, 0, 0,
-                                MF_COMBINE_REPLACE, 0.0f, 0.0f, 0.0f, 0.0f, 0u};
+    mf_fractal_params params = {{center.x, center.y, center.z}, plateau, 0.0f, 1.0f, 0, 0, 0, MF_COMBINE_REPLACE, 0.0f};
     EXPECT(mf_set_fractal(fractalOnly, &params, &sphere, 1) == MF_OK);
 
-    // A threshold no noise reaches makes the world all planet, or all fractal.
-    params.combine = MF_COMBINE_MORPH;
-    params.region_size = 1000.0f;
-    params.region_transition = 30.0f;
+    mf_region_params defaults;
+    mf_default_region_params(&defaults);
+    params.regions = defaults;
+    EXPECT(defaults.enabled == 1 && mf_set_fractal(ctx, &params, &sphere, 1) == MF_OK);
+    params.regions.size = 1000.0f;
+    params.regions.transition = 30.0f;
+    params.regions.warp = 100.0f;
+    params.regions.warp_size = 1000.0f;
     Rng rng;
-    const auto ground = [&](Vec3 dir) { return Vec3{planet.center[0], planet.center[1], planet.center[2]} + dir * (planet.radius + 60.0f); };
-    for (float threshold : {10.0f, -10.0f}) {
-        params.region_threshold = threshold;
+    const auto nearGround = [&] {
+        return center + rng.direction() * (planet.radius + 60.0f)
+             + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 150.0f;
+    };
+
+    // All planet or all fractal: the world is the same as without regions,
+    // though bands may shorten steps.
+    for (float fraction : {0.0f, 1.0f}) {
+        params.regions.fraction = fraction;
         EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_OK);
-        const mf_context* same = threshold > 0.0f ? planetOnly : fractalOnly;
+        const mf_context* same = fraction == 0.0f ? planetOnly : fractalOnly;
         int wrong = 0;
-        for (int i = 0; i < 300; ++i) {
-            const Vec3 p = ground(rng.direction()) + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 150.0f;
-            wrong += sde(ctx, p) != sde(same, p);
+        for (int i = 0; i < 400; ++i) {
+            const Vec3 p = nearGround();
+            const float d = sde(ctx, p), expected = sde(same, p);
+            wrong += !sameSide(expected, d) || std::fabs(d) > std::fabs(expected) * 1.0001f + 1e-4f;
         }
         EXPECT(wrong == 0);
+        int far = 0;
+        for (int i = 0; i < 50; ++i) {
+            const Vec3 dir = rng.direction();
+            far += std::fabs(landing(ctx, center, dir, plateau + 100.0f) - landing(same, center, dir, plateau + 100.0f))
+                 > 0.1f;
+        }
+        EXPECT(far == 0);
     }
 
-    // Half and half: rays from space land on both kinds of ground.
-    params.region_threshold = 0.5f;
+    // Half and half: rays from space land on both kinds of ground; both
+    // estimates are conservative, near the ground and bands included; and
+    // batches are identical. Then the same with copies turned, scaled and
+    // anchored at their sites, and combined with the planet.
+    params.regions.fraction = 0.5f;
     EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_OK);
     int onPlanet = 0, onPlateau = 0;
     for (int i = 0; i < 200; ++i) {
-        const Vec3 dir = rng.direction();
-        const Vec3 from = Vec3{planet.center[0], planet.center[1], planet.center[2]} + dir * 4000.0f;
-        const Vec3 toward = dir * -1.0f;
-        float t = 0.0f;
-        if (!mf_raycast(ctx, &from.x, &toward.x, 4000.0f, &t))
-            continue;
-        const float r = 4000.0f - t;
-        onPlanet += r < planet.radius + planet.amplitude;
+        const float r = landing(ctx, center, rng.direction());
+        onPlanet += r > 0.0f && r < planet.radius + planet.amplitude;
         onPlateau += std::fabs(r - plateau) < 0.1f;
     }
     EXPECT(onPlanet > 20 && onPlateau > 20);
 
-    // Conservative everywhere near the ground, bands included; identical in
-    // batches; and the ground meshes.
-    for (int i = 0; i < 6; ++i) {
-        const Vec3 c = ground(rng.direction());
-        EXPECT(conservativeViolations(ctx, c, 200.0f, 300, rng) == 0);
-        EXPECT(batchMismatches(ctx, c, 200.0f, 300, rng) == 0);
+    // A box a little off centre, just poking out of the ground.
+    mf_fold boxSteps[1] = {makeFold(MF_SHAPE_BOX, {0.04f, 0.0f, 0.0f})};
+    boxSteps[0].u[0] = 1.1f;
+    boxSteps[0].u[1] = 1.06f;
+    boxSteps[0].u[2] = 1.08f;
+    mf_fractal_params turned = params;
+    turned.scale = planet.radius;
+    turned.regions.rotation = 1.0f;
+    turned.regions.scale_range = 0.1f;
+    mf_fractal_params sited = params; // copies on the ground
+    sited.center[1] += planet.radius;
+    sited.scale = 400.0f;
+    sited.bound_radius = 400.0f;
+    sited.combine = MF_COMBINE_UNION;
+    sited.regions.anchor = MF_REGION_ANCHOR_SITE;
+    sited.regions.rotation = 1.0f;
+    sited.regions.scale_range = 0.5f;
+    for (const mf_fractal_params* config : {&params, &turned, &sited}) {
+        const mf_fold* steps = config == &params ? &sphere : boxSteps;
+        EXPECT(mf_set_fractal(ctx, config, steps, 1) == MF_OK);
+        for (int i = 0; i < 6; ++i) {
+            const Vec3 c = nearGround();
+            EXPECT(conservativeViolations(ctx, c, 150.0f, 300, rng) == 0);
+            EXPECT(batchMismatches(ctx, c, 150.0f, 300, rng) == 0);
+        }
     }
+
+    // Turned copies differ from the unturned box, and from region to region.
+    mf_context* unturned = nullptr;
+    EXPECT(mf_clone(ctx, &unturned) == MF_OK);
+    mf_fractal_params plainBox = turned;
+    plainBox.regions.rotation = 0.0f;
+    plainBox.regions.scale_range = 0.0f;
+    turned.regions.fraction = plainBox.regions.fraction = 1.0f;
+    EXPECT(unturned && mf_set_fractal(unturned, &plainBox, boxSteps, 1) == MF_OK);
+    EXPECT(mf_set_fractal(ctx, &turned, boxSteps, 1) == MF_OK);
+    int differ = 0;
+    for (int i = 0; i < 100 && unturned; ++i) {
+        const Vec3 dir = rng.direction();
+        differ += std::fabs(landing(ctx, center, dir) - landing(unturned, center, dir)) > 1.0f;
+    }
+    EXPECT(differ > 70);
+    mf_destroy(unturned);
+
+    // Copies anchored at their sites stand on the ground, one per region:
+    // rays land on some of them, within a box's reach above the peaks.
+    mf_fractal_params standing = sited;
+    standing.regions.fraction = 1.0f;
+    standing.regions.scale_range = 0.0f;
+    EXPECT(mf_set_fractal(ctx, &standing, boxSteps, 1) == MF_OK);
+    int onBoxes = 0, tooHigh = 0;
+    for (int i = 0; i < 300; ++i) {
+        const float r = landing(ctx, center, rng.direction());
+        onBoxes += r > planet.radius + planet.amplitude + 1.0f;
+        tooHigh += r > planet.radius + 400.0f * 1.9f; // the box's corner reaches 1.88
+    }
+    EXPECT(onBoxes > 10 && tooHigh == 0);
+
+    // Region worlds mesh.
+    EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_OK);
     Vec3 hit;
     EXPECT(surfacePoint(ctx, normalize({0.3f, 1.0f, 0.2f}), hit));
     const mf_mesh_params mp = {{hit.x - 8.0f, hit.y - 8.0f, hit.z - 8.0f}, 0.5f, {32, 32, 32}};
     EXPECT(meshVertexCount(ctx, mp) > 0);
 
-    // Bad region settings are rejected.
-    params.region_size = 0.0f;
-    EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_ERROR_INVALID_ARGUMENT);
-    params.region_size = 1000.0f;
-    params.region_transition = -1.0f;
-    EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_ERROR_INVALID_ARGUMENT);
-    params.region_transition = 30.0f;
-    params.region_threshold = NAN;
-    EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_ERROR_INVALID_ARGUMENT);
+    // Bad region settings are rejected and leave the world alone.
+    const float before = sde(ctx, hit);
+    const auto rejects = [&](auto change) {
+        mf_fractal_params bad = params;
+        change(bad.regions);
+        return mf_set_fractal(ctx, &bad, &sphere, 1) == MF_ERROR_INVALID_ARGUMENT;
+    };
+    EXPECT(rejects([](mf_region_params& r) { r.enabled = 2; }));
+    EXPECT(rejects([](mf_region_params& r) { r.size = 0.0f; }));
+    EXPECT(rejects([](mf_region_params& r) { r.fraction = 1.5f; }));
+    EXPECT(rejects([](mf_region_params& r) { r.fraction = NAN; }));
+    EXPECT(rejects([](mf_region_params& r) { r.transition = -1.0f; }));
+    EXPECT(rejects([](mf_region_params& r) { r.jitter = 0.5f; }));
+    EXPECT(rejects([](mf_region_params& r) { r.warp = -1.0f; }));
+    EXPECT(rejects([](mf_region_params& r) { r.warp_size = 0.0f; }));
+    EXPECT(rejects([](mf_region_params& r) { r.anchor = 2; }));
+    EXPECT(rejects([](mf_region_params& r) { r.rotation = 1.5f; }));
+    EXPECT(rejects([](mf_region_params& r) { r.scale_range = -1.0f; }));
+    EXPECT(rejects([](mf_region_params& r) { r.transition = 60.0f; })); // too wide once warped
+    EXPECT(!rejects([](mf_region_params& r) { r.warp = 0.0f; r.warp_size = 0.0f; r.transition = 110.0f; }));
+    EXPECT(rejects([](mf_region_params& r) { r.warp = 0.0f; r.transition = 115.0f; }));
+    EXPECT(!rejects([](mf_region_params& r) { r.enabled = 0; r.size = NAN; })); // ignored when off
+    EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_OK);
+    EXPECT(sde(ctx, hit) == before);
 
     EXPECT(mf_set_fractal(ctx, nullptr, nullptr, 0) == MF_OK);
     mf_destroy(planetOnly);
@@ -1510,7 +1614,7 @@ int main(int argc, char** argv)
     testParams(ctx);
     testFractals(ctx);
     testCombine(ctx);
-    testMorph(ctx);
+    testRegions(ctx);
     mf_destroy(ctx);
 
     if (failures == 0)

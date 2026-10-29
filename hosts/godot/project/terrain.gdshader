@@ -72,10 +72,18 @@ uniform float fractal_step_scale = 1.0;
 uniform int fractal_step_count;
 uniform int fractal_combine;
 uniform float fractal_blend;
+// mf_region_params; fractal_regions 0 leaves the rest unused.
+uniform int fractal_regions;
 uniform float fractal_region_size = 1.0;
-uniform float fractal_region_threshold;
+uniform float fractal_region_fraction;
 uniform float fractal_region_transition = 1.0;
 uniform int fractal_region_seed;
+uniform float fractal_region_jitter;
+uniform float fractal_region_warp;
+uniform float fractal_region_warp_size = 1.0;
+uniform int fractal_region_anchor;
+uniform float fractal_region_rotation;
+uniform float fractal_region_scale_range;
 
 struct SdeFractal
 {
@@ -86,10 +94,17 @@ struct SdeFractal
     uint stepCount;
     uint combine;
     float blend;
+    uint regions;
     float regionSize;
-    float regionThreshold;
+    float regionFraction;
     float regionTransition;
     uint regionSeed;
+    float regionJitter;
+    float regionWarp;
+    float regionWarpSize;
+    uint regionAnchor;
+    float regionRotation;
+    float regionScaleRange;
 };
 
 #include "res://shared/sde_fractal.gdshaderinc"
@@ -113,8 +128,10 @@ float map(vec3 p)
                                      carve_add_min, carve_add_max);
     SdeFractal fractal = SdeFractal(fractal_center, fractal_scale, fractal_bound_radius, fractal_step_scale,
                                     uint(fractal_step_count), uint(fractal_combine), fractal_blend,
-                                    fractal_region_size, fractal_region_threshold, fractal_region_transition,
-                                    uint(fractal_region_seed));
+                                    uint(fractal_regions), fractal_region_size, fractal_region_fraction,
+                                    fractal_region_transition, uint(fractal_region_seed), fractal_region_jitter,
+                                    fractal_region_warp, fractal_region_warp_size, uint(fractal_region_anchor),
+                                    fractal_region_rotation, fractal_region_scale_range);
     return sdeApplyCarveGrid(sdeWorld(planet, fractal, p), p, grid);
 }
 

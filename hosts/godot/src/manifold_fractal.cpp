@@ -277,7 +277,7 @@ void ManifoldFractal::set_iterations(int iterations)
 
 void ManifoldFractal::set_combine(int combine)
 {
-    combine_ = std::clamp(combine, static_cast<int>(MF_COMBINE_REPLACE), static_cast<int>(MF_COMBINE_MORPH));
+    combine_ = std::clamp(combine, static_cast<int>(MF_COMBINE_REPLACE), static_cast<int>(MF_COMBINE_INTERSECT));
     emit_changed();
 }
 
@@ -287,28 +287,114 @@ void ManifoldFractal::set_blend(float blend)
     emit_changed();
 }
 
-void ManifoldFractal::set_region_size(float size)
+mf_region_params ManifoldFractal::default_regions()
 {
-    region_size_ = size;
-    emit_changed();
+    mf_region_params r{};
+    mf_default_region_params(&r);
+    r.enabled = 0;
+    return r;
 }
 
-void ManifoldFractal::set_region_threshold(float threshold)
+namespace {
+
+// The region settings, one property per mf_region_params field, each a
+// float or an integer field.
+struct RegionProperty {
+    const char* name;
+    Variant::Type type;
+    godot::PropertyHint hint;
+    const char* hint_string;
+    float mf_region_params::*real;
+    uint32_t mf_region_params::*whole;
+};
+
+constexpr RegionProperty kRegionProperties[] = {
+    {"region_enabled", Variant::BOOL, godot::PROPERTY_HINT_NONE, "", nullptr, &mf_region_params::enabled},
+    {"region_size", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "10,10000,1,or_greater,suffix:m",
+     &mf_region_params::size, nullptr},
+    {"region_fraction", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "0,1,0.01", &mf_region_params::fraction,
+     nullptr},
+    {"region_transition", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "1,1000,1,or_greater,suffix:m",
+     &mf_region_params::transition, nullptr},
+    {"region_seed", Variant::INT, godot::PROPERTY_HINT_NONE, "", nullptr, &mf_region_params::seed},
+    {"region_jitter", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "0,0.45,0.01", &mf_region_params::jitter,
+     nullptr},
+    {"region_warp", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "0,2000,1,or_greater,suffix:m",
+     &mf_region_params::warp, nullptr},
+    {"region_warp_size", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "10,10000,1,or_greater,suffix:m",
+     &mf_region_params::warp_size, nullptr},
+    // Values mirror mf_region_anchor.
+    {"region_anchor", Variant::INT, godot::PROPERTY_HINT_ENUM, "Fractal centre:0,Toward the site:1", nullptr,
+     &mf_region_params::anchor},
+    {"region_rotation", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "0,1,0.01", &mf_region_params::rotation,
+     nullptr},
+    {"region_scale_range", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "0,8,0.01", &mf_region_params::scale_range,
+     nullptr},
+};
+
+const RegionProperty* find_region_property(const StringName& name)
 {
-    region_threshold_ = threshold;
-    emit_changed();
+    for (const RegionProperty& p : kRegionProperties)
+        if (name == StringName(p.name))
+            return &p;
+    return nullptr;
 }
 
-void ManifoldFractal::set_region_transition(float transition)
+Variant region_value(const mf_region_params& regions, const RegionProperty& p)
 {
-    region_transition_ = transition;
-    emit_changed();
+    if (p.real)
+        return regions.*p.real;
+    if (p.type == Variant::BOOL)
+        return regions.*p.whole != 0;
+    return static_cast<int64_t>(regions.*p.whole);
 }
 
-void ManifoldFractal::set_region_seed(int seed)
+} // namespace
+
+bool ManifoldFractal::_set(const StringName& name, const Variant& value)
 {
-    region_seed_ = static_cast<uint32_t>(seed);
+    const RegionProperty* p = find_region_property(name);
+    if (!p)
+        return false;
+    if (p->real)
+        regions_.*p->real = static_cast<float>(value);
+    else if (p->type == Variant::BOOL)
+        regions_.*p->whole = static_cast<bool>(value) ? 1u : 0u;
+    else
+        regions_.*p->whole = static_cast<uint32_t>(static_cast<int64_t>(value));
     emit_changed();
+    return true;
+}
+
+bool ManifoldFractal::_get(const StringName& name, Variant& value) const
+{
+    const RegionProperty* p = find_region_property(name);
+    if (!p)
+        return false;
+    value = region_value(regions_, *p);
+    return true;
+}
+
+void ManifoldFractal::_get_property_list(godot::List<PropertyInfo>* list) const
+{
+    list->push_back(
+        PropertyInfo(Variant::NIL, "Regions", godot::PROPERTY_HINT_NONE, "region_", godot::PROPERTY_USAGE_GROUP));
+    for (const RegionProperty& p : kRegionProperties)
+        list->push_back(PropertyInfo(p.type, p.name, p.hint, p.hint_string));
+}
+
+bool ManifoldFractal::_property_can_revert(const StringName& name) const
+{
+    return find_region_property(name) != nullptr;
+}
+
+bool ManifoldFractal::_property_get_revert(const StringName& name, Variant& value) const
+{
+    const RegionProperty* p = find_region_property(name);
+    if (!p)
+        return false;
+    value = region_value(default_regions(), *p);
+    return true;
 }
 
 void ManifoldFractal::set_head(const godot::TypedArray<ManifoldFold>& folds)
@@ -366,8 +452,7 @@ void ManifoldFractal::to_manifold(const float planet_center[3], mf_fractal_param
     };
     steps.clear();
     params = {{center[0], center[1], center[2]}, scale_, bound_radius_, step_scale_,
-              static_cast<uint32_t>(iterations_), 0, 0, static_cast<uint32_t>(combine_), blend_,
-              region_size_, region_threshold_, region_transition_, region_seed_};
+              static_cast<uint32_t>(iterations_), 0, 0, static_cast<uint32_t>(combine_), blend_, regions_};
     params.head_count = append(head_);
     params.loop_count = append(loop_);
     append(tail_);
@@ -394,14 +479,6 @@ void ManifoldFractal::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_combine"), &ManifoldFractal::get_combine);
     ClassDB::bind_method(D_METHOD("set_blend", "blend"), &ManifoldFractal::set_blend);
     ClassDB::bind_method(D_METHOD("get_blend"), &ManifoldFractal::get_blend);
-    ClassDB::bind_method(D_METHOD("set_region_size", "size"), &ManifoldFractal::set_region_size);
-    ClassDB::bind_method(D_METHOD("get_region_size"), &ManifoldFractal::get_region_size);
-    ClassDB::bind_method(D_METHOD("set_region_threshold", "threshold"), &ManifoldFractal::set_region_threshold);
-    ClassDB::bind_method(D_METHOD("get_region_threshold"), &ManifoldFractal::get_region_threshold);
-    ClassDB::bind_method(D_METHOD("set_region_transition", "transition"), &ManifoldFractal::set_region_transition);
-    ClassDB::bind_method(D_METHOD("get_region_transition"), &ManifoldFractal::get_region_transition);
-    ClassDB::bind_method(D_METHOD("set_region_seed", "seed"), &ManifoldFractal::set_region_seed);
-    ClassDB::bind_method(D_METHOD("get_region_seed"), &ManifoldFractal::get_region_seed);
     ClassDB::bind_method(D_METHOD("set_head", "folds"), &ManifoldFractal::set_head);
     ClassDB::bind_method(D_METHOD("get_head"), &ManifoldFractal::get_head);
     ClassDB::bind_method(D_METHOD("set_loop", "folds"), &ManifoldFractal::set_loop);
@@ -423,22 +500,10 @@ void ManifoldFractal::_bind_methods()
                  "get_iterations");
     // Values mirror mf_combine_op.
     ADD_PROPERTY(PropertyInfo(Variant::INT, "combine", godot::PROPERTY_HINT_ENUM,
-                              "Replace the planet:0,Add to the planet:1,Cut from the planet:2,Intersect the planet:3,"
-                              "Morph regions:4"),
+                              "Replace the planet:0,Add to the planet:1,Cut from the planet:2,Intersect the planet:3"),
                  "set_combine", "get_combine");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "blend", godot::PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"),
                  "set_blend", "get_blend");
-    ADD_GROUP("Regions", "region_");
-    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "region_size", godot::PROPERTY_HINT_RANGE,
-                              "10,10000,1,or_greater,suffix:m"),
-                 "set_region_size", "get_region_size");
-    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "region_threshold", godot::PROPERTY_HINT_RANGE, "-0.5,1.5,0.01"),
-                 "set_region_threshold", "get_region_threshold");
-    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "region_transition", godot::PROPERTY_HINT_RANGE,
-                              "1,1000,1,or_greater,suffix:m"),
-                 "set_region_transition", "get_region_transition");
-    ADD_PROPERTY(PropertyInfo(Variant::INT, "region_seed"), "set_region_seed", "get_region_seed");
-    ADD_GROUP("", "");
     ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "head", godot::PROPERTY_HINT_ARRAY_TYPE, "ManifoldFold"), "set_head",
                  "get_head");
     ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "loop", godot::PROPERTY_HINT_ARRAY_TYPE, "ManifoldFold"), "set_loop",

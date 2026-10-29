@@ -110,12 +110,20 @@ rounds the joins, but fractals' distance estimates run small, so with most
 fractals it also raises or lowers the ground by up to blend / 4 all around
 them (see `mf_combine_op`); leave it at 0 for those.
 
-`combine` = Morph regions makes some regions of the planet fractal instead:
-seeded 3D noise picks them (`region_size`, `region_threshold`, `region_seed`),
-and across a band at least `region_transition` metres wide the ground morphs
-from one to the other. The distance estimate there is kept safe to raymarch
-and mesh by bounding how fast the mix can change; seen from 1.5 km up, a morph
-world costs about 1.5x the planet alone.
+`region_enabled` splits the world into regions (`mf_region_params`): 3D
+Voronoi cells about `region_size` across, around sites jittered off a grid,
+with borders bent by a noise warp. Each region's seed decides whether it holds
+the fractal (`region_fraction` of them do) or the planet alone, and places its
+own copy of the fractal: turned about a random axis by up to `region_rotation`
+half turns, scaled by up to 2^`region_scale_range` either way, and anchored at
+the fractal's centre or, with `region_anchor`, on the ground under the region.
+Across a band at least `region_transition` metres wide the world morphs from
+one region to the next. The distance estimate there is kept safe to raymarch
+and mesh by bounding how fast the mix can change. When copies are all placed
+alike, only borders between fractal and planet regions are bands. Regions cost
+GPU time: seen from 3 km up at 720p, half tree planet and half planet takes
+about 9 ms a frame, against 2.3 ms for the planet alone and 1 ms for the tree
+planet; with turned copies, about 15 ms.
 
 The mesher can prove air empty inside fractals but rarely rock solid: a
 fractal's distance estimate inside rock is far too small. ManifoldWorld's
@@ -170,7 +178,7 @@ for an engine-agnostic core, with an engine spike added before ML.
    with its demo scenes as presets ✓; shaders specialised per fractal
    (`mf_fractal_source`) in the native and Godot hosts ✓; CPU evaluation in batches ✓;
    fractals authored as Godot resources and edited live ✓; combined with the planet
-   (replace, union, subtract, intersect, rounded joins) ✓; regions from noise that
-   morph between planet and fractal ✓; next, varying the fractal itself by region
-   and seed
+   (replace, union, subtract, intersect, rounded joins) ✓; Voronoi regions, each
+   the planet or its own copy of the fractal (turned, scaled, anchored by seed),
+   morphing across bands ✓; next, fold parameters varying by region within ranges
 6. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

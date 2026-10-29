@@ -1,7 +1,8 @@
 extends SceneTree
 ## Headless checks for authoring fractals as resources: presets come out as
-## editable folds, folds save and load exactly, edits reach the world on the
-## next frame, rejected edits leave it alone, and `world` picks presets.
+## editable folds, folds and region settings save and load exactly, edits
+## reach the world on the next frame, rejected edits leave it alone, and
+## `world` picks presets.
 ## Run with `--script res://tests/fractal_resources.gd`; prints FRACTAL TEST
 ## PASS or FAIL lines.
 
@@ -42,6 +43,9 @@ func _initialize() -> void:
 	odd.op = 7 # scale and translate
 	odd.set("offset", Vector3(1, 1, 1))
 	tree.tail = [tree.tail[0], odd]
+	tree.region_enabled = true
+	tree.region_rotation = 0.25
+	tree.region_anchor = 1
 	var path := "user://fractal_resources_test.tres"
 	_check(ResourceSaver.save(tree, path) == OK, "save")
 	var loaded := ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE) as ManifoldFractal
@@ -51,6 +55,8 @@ func _initialize() -> void:
 		for i in 5:
 			_check(loaded.loop[i].data == tree.loop[i].data, "load loop fold %d" % i)
 		_check(loaded.tail[1].op == 7 and loaded.tail[1].get("offset") == Vector3(1, 1, 1), "load offset (1, 1, 1)")
+		_check(loaded.region_enabled and loaded.region_rotation == 0.25 and loaded.region_anchor == 1
+				and loaded.region_size == tree.region_size, "load regions")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
 	_world = ManifoldWorld.new()
@@ -83,15 +89,18 @@ func _process(_delta: float) -> bool:
 	elif _frame == 4:
 		var depth := _depth()
 		_check(depth > 300.0 and depth < 600.0, "combine reached the world: ground at depth %.1f" % depth)
-		# Morph regions with a threshold the noise never reaches: all fractal.
-		_world.fractal.combine = 4
-		_world.fractal.region_threshold = -10.0
+		# Regions, every one the fractal alone. Steps near region borders are
+		# shorter, so rays may stop up to the hit threshold short.
+		_world.fractal.combine = 0
+		_world.fractal.region_enabled = true
+		_world.fractal.region_fraction = 1.0
 	elif _frame == 5:
-		_check(is_equal_approx(_depth(), 2800.0), "morph regions reached the world: all fractal")
-		_world.fractal.region_threshold = 10.0 # and all planet
+		var depth := _depth()
+		_check(depth > 2798.0 and depth <= 2800.01, "regions reached the world: all fractal, depth %.2f" % depth)
+		_world.fractal.region_fraction = 0.0 # and all planet
 	elif _frame == 6:
 		var depth := _depth()
-		_check(depth > 300.0 and depth < 600.0, "morph regions: all planet, ground at depth %.1f" % depth)
+		_check(depth > 300.0 and depth < 600.0, "regions: all planet, ground at depth %.1f" % depth)
 		_world.world = 0
 		_check(_world.world == 0 and _world.fractal != null and _world.fractal.loop.size() > 0, "world picks a preset")
 		_world.world = -1

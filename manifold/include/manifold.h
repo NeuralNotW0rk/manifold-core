@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 7u
+#define MF_API_VERSION 8u
 
 typedef struct mf_context mf_context;
 
@@ -131,15 +131,51 @@ typedef struct mf_fold {
  * their surface: within the fractal's bound, wherever its estimate is under
  * the blend radius, a union raises the ground (and a subtract lowers it) by
  * up to blend / 4, even far from the fractal. Blend suits fractals with
- * accurate estimates (shapes with few folds); keep it 0 otherwise. */
+ * accurate estimates (shapes with few folds); keep it 0 otherwise. With
+ * regions, the op applies inside each region the fractal fills. */
 typedef enum mf_combine_op {
-    MF_COMBINE_REPLACE = 0,   /* the fractal alone */
-    MF_COMBINE_UNION = 1,     /* the planet and the fractal */
-    MF_COMBINE_SUBTRACT = 2,  /* the planet with the fractal cut out of it */
-    MF_COMBINE_INTERSECT = 3, /* only where both are */
-    MF_COMBINE_MORPH = 4      /* regions of each, from 3D noise (the region_ fields), morphing from one to
-                                 the other across a band; blend is unused */
+    MF_COMBINE_REPLACE = 0,  /* the fractal alone */
+    MF_COMBINE_UNION = 1,    /* the planet and the fractal */
+    MF_COMBINE_SUBTRACT = 2, /* the planet with the fractal cut out of it */
+    MF_COMBINE_INTERSECT = 3 /* only where both are */
 } mf_combine_op;
+
+/* Where each region places its copy of the fractal. */
+typedef enum mf_region_anchor {
+    MF_REGION_ANCHOR_WORLD = 0, /* at mf_fractal_params.center, as without regions */
+    MF_REGION_ANCHOR_SITE = 1   /* toward the region's site (a point inside it) from the planet's centre, as
+                                   far out as center is: with center on the ground, each copy sits on the
+                                   ground under its region */
+} mf_region_anchor;
+
+/* Regions split space (around the planet's centre) into cells, each seeded
+ * from its position: a cell holds either the planet alone or a copy of the
+ * fractal (combined with the planet by mf_fractal_params.combine), placed
+ * with the cell's own rotation and scale. Cells are 3D Voronoi cells around
+ * sites jittered off a grid, with their borders bent by a noise warp. Across
+ * a band at least `transition` metres wide around each border, the world
+ * morphs from one region to the next; inside a band the distance estimate is
+ * scaled down to stay safe, which costs raymarching and mesh-skipping speed
+ * there. Zero-initialised, regions are off; see mf_default_region_params.
+ *
+ * Each point searches the 27 grid cells around it, which is exact only if
+ * bands stay narrow next to the cells: transition * (1 + 11.25 * warp /
+ * warp_size) may be at most margin * size, where margin =
+ * (1.5 - jitter / 2 - sqrt(3) * (0.5 + jitter / 2)) / 2: 0.317 at jitter 0,
+ * 0.146 at 0.25, 0.112 at 0.3, 0.01 at 0.45. */
+typedef struct mf_region_params {
+    uint32_t enabled;  /* 0: the fractal everywhere, placed once */
+    float size;        /* metres between grid sites, roughly a region's width; > 0 */
+    float fraction;    /* share of regions holding the fractal, [0, 1]; the rest are planet */
+    float transition;  /* metres; > 0 */
+    uint32_t seed;
+    float jitter;      /* [0, 0.45]: how far sites stray from the grid; 0 gives cubes */
+    float warp;        /* metres borders bend, >= 0 */
+    float warp_size;   /* metres per bend; > 0 when warp > 0 */
+    uint32_t anchor;   /* mf_region_anchor */
+    float rotation;    /* [0, 1]: each copy turns by up to this many half turns about a random axis */
+    float scale_range; /* [0, 8]: each copy scales by 2^x, x random in [-scale_range, scale_range] */
+} mf_region_params;
 
 /* Steps [0, head_count) run once, then [head_count, head_count + loop_count)
  * repeat iterations times, then the rest run once. */
@@ -154,17 +190,7 @@ typedef struct mf_fractal_params {
     uint32_t loop_count;
     uint32_t combine;    /* mf_combine_op; 0 (replace) when zero-initialised */
     float blend;         /* metres, >= 0; 0 joins sharply */
-    /* MF_COMBINE_MORPH only. Value noise in [0, 1] over space (around the
-     * planet's centre) decides each region: fractal above region_threshold,
-     * planet below. Across the band where it crosses the threshold, the world
-     * morphs between the two; the morph changes no faster than over
-     * region_transition metres, so bands are at least that wide (typically a
-     * few times wider). Inside a band the distance estimate is scaled down
-     * to stay safe, which costs raymarching and mesh-skipping speed there. */
-    float region_size;       /* metres per noise cell, roughly the size of a region; > 0 */
-    float region_threshold;  /* about 0.5 makes half the world fractal; lower for more */
-    float region_transition; /* metres; > 0 */
-    uint32_t region_seed;
+    mf_region_params regions;
 } mf_fractal_params;
 
 /* A step as the shared SDE code reads it: an mf_fold with its parameters
@@ -199,6 +225,9 @@ typedef enum mf_fractal_preset_id {
 
 MF_API uint32_t mf_api_version(void);
 MF_API void mf_default_planet_params(mf_planet_params* out_params);
+/* Regions on, about 1.5 km across, half of them fractal, with 50 m
+ * transitions and gently bent borders; every copy placed as without regions. */
+MF_API void mf_default_region_params(mf_region_params* out_params);
 
 /* Threads: functions taking a const mf_context* only read it, so any number of
  * them may run concurrently on the same context. Functions taking a non-const
@@ -217,10 +246,10 @@ MF_API mf_result mf_get_planet_params(const mf_context* ctx, mf_planet_params* o
 MF_API mf_result mf_set_planet_params(mf_context* ctx, const mf_planet_params* params);
 
 /* Adds a fractal of count steps to the world, combined with the planet as
- * params->combine says; count 0 (steps may then be NULL) goes back to the
- * planet alone. Fails with MF_ERROR_INVALID_ARGUMENT, leaving the world as it
- * was, unless the params and every step are valid (see mf_fold_op and
- * mf_combine_op), count <= MF_MAX_FRACTAL_STEPS, head_count + loop_count <=
+ * params->combine and params->regions say; count 0 (steps may then be NULL)
+ * goes back to the planet alone. Fails with MF_ERROR_INVALID_ARGUMENT, leaving
+ * the world as it was, unless the params and every step are valid (see
+ * mf_fold_op, mf_combine_op and mf_region_params), count <= MF_MAX_FRACTAL_STEPS, head_count + loop_count <=
  * count, and at least one step is a shape. Carves apply on top of the
  * world. */
 MF_API mf_result mf_set_fractal(mf_context* ctx, const mf_fractal_params* params, const mf_fold* steps,

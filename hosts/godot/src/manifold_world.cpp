@@ -156,11 +156,19 @@ void ManifoldWorld::update_raymarch_material()
     m.set_shader_parameter("fractal_step_count", static_cast<int64_t>(fractal.step_count));
     m.set_shader_parameter("fractal_combine", static_cast<int64_t>(fp.combine));
     m.set_shader_parameter("fractal_blend", fp.blend);
+    const mf_region_params& rp = fp.regions;
+    m.set_shader_parameter("fractal_regions", static_cast<int64_t>(rp.enabled));
     // The shader divides by these, so keep them positive when unused.
-    m.set_shader_parameter("fractal_region_size", fp.region_size > 0.0f ? fp.region_size : 1.0f);
-    m.set_shader_parameter("fractal_region_threshold", fp.region_threshold);
-    m.set_shader_parameter("fractal_region_transition", fp.region_transition > 0.0f ? fp.region_transition : 1.0f);
-    m.set_shader_parameter("fractal_region_seed", static_cast<int64_t>(fp.region_seed));
+    m.set_shader_parameter("fractal_region_size", rp.size > 0.0f ? rp.size : 1.0f);
+    m.set_shader_parameter("fractal_region_fraction", rp.fraction);
+    m.set_shader_parameter("fractal_region_transition", rp.transition > 0.0f ? rp.transition : 1.0f);
+    m.set_shader_parameter("fractal_region_seed", static_cast<int64_t>(rp.seed));
+    m.set_shader_parameter("fractal_region_jitter", rp.jitter);
+    m.set_shader_parameter("fractal_region_warp", rp.warp);
+    m.set_shader_parameter("fractal_region_warp_size", rp.warp_size > 0.0f ? rp.warp_size : 1.0f);
+    m.set_shader_parameter("fractal_region_anchor", static_cast<int64_t>(rp.anchor));
+    m.set_shader_parameter("fractal_region_rotation", rp.rotation);
+    m.set_shader_parameter("fractal_region_scale_range", rp.scale_range);
 }
 
 void ManifoldWorld::specialise_raymarch_shader()
@@ -242,7 +250,8 @@ void ManifoldWorld::apply_fractal(bool clear_carves)
     if (result != MF_OK) {
         godot::UtilityFunctions::push_warning(
             "ManifoldWorld: Manifold rejected the fractal, so the world is unchanged. It needs at least one shape, "
-            "at most 64 steps, and every fold's values in range (see mf_fold_op in manifold.h).");
+            "at most 64 steps, every fold's values in range (see mf_fold_op in manifold.h), and region "
+            "transitions narrow enough for the region size, jitter and warp (see mf_region_params).");
         return;
     }
     if (clear_carves) {
@@ -281,15 +290,18 @@ float ManifoldWorld::outer_radius() const
     const float ground = planet.radius + planet.amplitude;
     if (!fractal.step_count)
         return ground;
-    // How far from the planet's centre the fractal's bound reaches. An
-    // unbounded fractal reaches anywhere; settle for the planet's ground.
-    const Vector3 offset(fractal.params.center[0] - planet.center[0], fractal.params.center[1] - planet.center[1],
-                         fractal.params.center[2] - planet.center[2]);
-    const float bound =
-        fractal.params.bound_radius > 0.0f ? offset.length() + fractal.params.bound_radius : ground;
-    switch (fractal.params.combine) {
-    case MF_COMBINE_UNION: return std::max(ground, bound) + fractal.params.blend;
-    case MF_COMBINE_MORPH: return std::max(ground, bound);
+    // How far from the planet's centre the fractal's bound reaches (every
+    // region's copy's, with regions). An unbounded fractal reaches anywhere;
+    // settle for the planet's ground.
+    const mf_fractal_params& fp = fractal.params;
+    const Vector3 offset(fp.center[0] - planet.center[0], fp.center[1] - planet.center[1],
+                         fp.center[2] - planet.center[2]);
+    const float largest = fp.regions.enabled ? std::exp2(fp.regions.scale_range) : 1.0f;
+    const float bound = fp.bound_radius > 0.0f ? offset.length() + fp.bound_radius * largest : ground;
+    if (fp.regions.enabled && fp.combine != MF_COMBINE_SUBTRACT && fp.combine != MF_COMBINE_INTERSECT)
+        return std::max(ground, bound) + fp.blend; // some regions may be planet alone
+    switch (fp.combine) {
+    case MF_COMBINE_UNION: return std::max(ground, bound) + fp.blend;
     case MF_COMBINE_SUBTRACT: return ground;
     case MF_COMBINE_INTERSECT: return std::min(ground, bound);
     default: return bound;

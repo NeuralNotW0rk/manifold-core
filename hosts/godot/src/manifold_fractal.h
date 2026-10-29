@@ -70,15 +70,8 @@ public:
     int get_combine() const { return combine_; }
     void set_blend(float blend);
     float get_blend() const { return blend_; }
-    // Morph regions (MF_COMBINE_MORPH); see mf_fractal_params.
-    void set_region_size(float size);
-    float get_region_size() const { return region_size_; }
-    void set_region_threshold(float threshold);
-    float get_region_threshold() const { return region_threshold_; }
-    void set_region_transition(float transition);
-    float get_region_transition() const { return region_transition_; }
-    void set_region_seed(int seed);
-    int get_region_seed() const { return static_cast<int>(region_seed_); }
+    // Regions (mf_region_params) are properties named region_ and the field,
+    // such as region_size; see _set.
     void set_head(const godot::TypedArray<ManifoldFold>& folds);
     godot::TypedArray<ManifoldFold> get_head() const { return head_; }
     void set_loop(const godot::TypedArray<ManifoldFold>& folds);
@@ -90,8 +83,16 @@ public:
     // are skipped.
     void to_manifold(const float planet_center[3], mf_fractal_params& params, std::vector<mf_fold>& steps) const;
 
+    // mf_default_region_params, switched off.
+    static mf_region_params default_regions();
+
 protected:
     static void _bind_methods();
+    bool _set(const godot::StringName& name, const godot::Variant& value);
+    bool _get(const godot::StringName& name, godot::Variant& value) const;
+    void _get_property_list(godot::List<godot::PropertyInfo>* list) const;
+    bool _property_can_revert(const godot::StringName& name) const;
+    bool _property_get_revert(const godot::StringName& name, godot::Variant& value) const;
 
 private:
     void rewatch(); // listens to `changed` on exactly the folds in the lists
@@ -105,10 +106,7 @@ private:
     int iterations_ = 8;
     int combine_ = MF_COMBINE_REPLACE;
     float blend_ = 0.0f;
-    float region_size_ = 1500.0f;
-    float region_threshold_ = 0.5f;
-    float region_transition_ = 50.0f;
-    uint32_t region_seed_ = 0;
+    mf_region_params regions_ = default_regions();
     godot::TypedArray<ManifoldFold> head_;
     godot::TypedArray<ManifoldFold> loop_;
     godot::TypedArray<ManifoldFold> tail_;

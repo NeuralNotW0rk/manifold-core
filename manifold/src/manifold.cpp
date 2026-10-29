@@ -47,6 +47,7 @@ struct Fractal {
 
     manifold::sde::SdeFractal view() const
     {
+        const mf_region_params& r = params.regions;
         return {steps.data(),
                 float3(params.center[0], params.center[1], params.center[2]),
                 params.scale,
@@ -58,10 +59,17 @@ struct Fractal {
                 static_cast<uint32_t>(steps.size()),
                 params.combine,
                 params.blend,
-                params.region_size,
-                params.region_threshold,
-                params.region_transition,
-                params.region_seed};
+                r.enabled,
+                r.size,
+                r.fraction,
+                r.transition,
+                r.seed,
+                r.jitter,
+                r.warp,
+                r.warp_size,
+                r.anchor,
+                r.rotation,
+                r.scale_range};
     }
 };
 
@@ -305,15 +313,42 @@ bool prepareStep(const mf_fold& f, manifold::sde::SdeFractalStep& out)
     }
 }
 
+bool inRange(float v, float lo, float hi)
+{
+    return v >= lo && v <= hi;
+}
+
+// Besides each field's range, sdeRegionFind only searches the 27 grid cubes
+// around a point, which finds every region within a band of it (and the
+// nearest site) only if bands are narrow enough: see mf_region_params.
+bool isValid(const mf_region_params& r)
+{
+    if (r.enabled == 0)
+        return true;
+    if (r.enabled != 1 || !(r.size > 0.0f) || !isFinite(r.size) || !inRange(r.fraction, 0.0f, 1.0f)
+        || !(r.transition > 0.0f) || !isFinite(r.transition) || !inRange(r.jitter, 0.0f, 0.45f)
+        || !(r.warp >= 0.0f) || !isFinite(r.warp) || r.anchor > MF_REGION_ANCHOR_SITE
+        || !inRange(r.rotation, 0.0f, 1.0f) || !inRange(r.scale_range, 0.0f, 8.0f))
+        return false;
+    float stretch = 1.0f;
+    if (r.warp > 0.0f) {
+        if (!(r.warp_size > 0.0f) || !isFinite(r.warp_size))
+            return false;
+        stretch = 1.0f + manifold::sde::kSdeWarpSlope * r.warp / r.warp_size;
+    }
+    // Sites are at most sqrt(3) (0.5 + jitter / 2) grid units from a point in
+    // their cube, and unsearched ones at least 1.5 - jitter / 2; a band is
+    // transition * stretch wide after the warp.
+    const float margin = 0.5f * (1.5f - 0.5f * r.jitter - std::sqrt(3.0f) * (0.5f + 0.5f * r.jitter));
+    return r.transition * stretch <= margin * r.size;
+}
+
 bool isValid(const mf_fractal_params& p, uint32_t count)
 {
     return isFinite3(p.center) && p.scale > 0.0f && isFinite(p.scale) && p.bound_radius >= 0.0f
         && isFinite(p.bound_radius) && p.step_scale > 0.0f && p.step_scale <= 1.0f
         && p.iterations <= MF_MAX_FRACTAL_ITERATIONS && p.head_count <= count && p.loop_count <= count - p.head_count
-        && p.combine <= MF_COMBINE_MORPH && p.blend >= 0.0f && isFinite(p.blend)
-        && (p.combine != MF_COMBINE_MORPH
-            || (p.region_size > 0.0f && isFinite(p.region_size) && isFinite(p.region_threshold)
-                && p.region_transition > 0.0f && isFinite(p.region_transition)));
+        && p.combine <= MF_COMBINE_INTERSECT && p.blend >= 0.0f && isFinite(p.blend) && isValid(p.regions);
 }
 
 // A float literal in the shared shader subset that reads back as exactly v.
@@ -479,79 +514,263 @@ float evalSde(const mf_context& ctx, float3 p)
     return sdeApplyCarveGrid(evalWorld(ctx, p), p, ctx.grid.view());
 }
 
+// A copy of the fractal to evaluate at a point, for runFractalJobs.
+struct FractalJob {
+    size_t point;
+    manifold::sde::SdeFractalFrame frame;
+    float d;
+};
+
+// sdeFractalIn into each job's d, with the points inside their copy's bound
+// gathered into batches.
+void runFractalJobs(const manifold::sde::SdeFractal& fractal, const float3* p, std::vector<FractalJob>& jobs)
+{
+    using namespace manifold::sde;
+    size_t index[kSdeFractalBatch];
+    float3 local[kSdeFractalBatch];
+    float units[kSdeFractalBatch];
+    uint32_t n = 0;
+    const auto flush = [&] {
+        sdeFractalUnitsBatch(fractal, local, n, units);
+        for (uint32_t j = 0; j < n; ++j) {
+            FractalJob& job = jobs[index[j]];
+            job.d = sdeFractalMetres(fractal, job.frame, units[j], job.d);
+        }
+        n = 0;
+    };
+    for (size_t i = 0; i < jobs.size(); ++i) {
+        FractalJob& job = jobs[i];
+        job.d = sdeFractalToBound(job.frame, p[job.point]);
+        if (job.d > sdeFractalSkipDistance(job.frame))
+            continue;
+        index[n] = i;
+        local[n] = sdeFractalLocal(job.frame, p[job.point]);
+        if (++n == kSdeFractalBatch)
+            flush();
+    }
+    if (n > 0)
+        flush();
+}
+
+// The sites and hashes of the 27 grid cubes around the last cube asked for,
+// and the frames of the last few regions: points in a batch are usually near each
+// other, so most lookups hit.
+class RegionCache {
+public:
+    RegionCache(const manifold::sde::SdePlanet& planet, const manifold::sde::SdeFractal& fractal)
+        : planet_(planet), fractal_(fractal)
+    {
+    }
+
+    // The cubes (cx - 1 .. cx + 1, ...), z fastest; valid until the next call.
+    struct Cube {
+        float3 site;
+        uint32_t h;
+        uint32_t filled; // sdeRegionFilled when copies are alike, else 0, as sdeRegionFind has it
+    };
+    const Cube* around(int cx, int cy, int cz)
+    {
+        using namespace manifold::sde;
+        if (!hasCubes_ || cx != cx_ || cy != cy_ || cz != cz_) {
+            const bool alike = sdeRegionCopiesAlike(fractal_) == 1u;
+            int k = 0;
+            for (int x = cx - 1; x <= cx + 1; x++)
+                for (int y = cy - 1; y <= cy + 1; y++)
+                    for (int z = cz - 1; z <= cz + 1; z++) {
+                        const uint32_t h = sdeRegionHash(fractal_, x, y, z);
+                        cubes_[k++] = {sdeRegionSite(fractal_, x, y, z, h), h,
+                                       alike ? sdeRegionFilled(fractal_, h) : 0u};
+                    }
+            cx_ = cx;
+            cy_ = cy;
+            cz_ = cz;
+            hasCubes_ = true;
+        }
+        return cubes_;
+    }
+
+    const manifold::sde::SdeFractalFrame& frame(int x, int y, int z, const Cube& cube)
+    {
+        for (Frame& f : frames_)
+            if (f.used && f.x == x && f.y == y && f.z == z)
+                return f.frame;
+        Frame& f = frames_[next_];
+        next_ = (next_ + 1) % kFrames;
+        f = {x, y, z, true, manifold::sde::sdeRegionFrame(planet_, fractal_, cube.h, cube.site)};
+        return f.frame;
+    }
+
+private:
+    struct Frame {
+        int x = 0, y = 0, z = 0;
+        bool used = false;
+        manifold::sde::SdeFractalFrame frame{};
+    };
+    static constexpr int kFrames = 8;
+    const manifold::sde::SdePlanet& planet_;
+    const manifold::sde::SdeFractal& fractal_;
+    bool hasCubes_ = false;
+    int cx_ = 0, cy_ = 0, cz_ = 0;
+    Cube cubes_[27];
+    Frame frames_[kFrames];
+    int next_ = 0;
+};
+
+// sdeWorld's region branch for count points, step for step, with the copies
+// of the fractal evaluated in batches: first each point's own region, then,
+// for points near a band, the regions around it. Points clear of every
+// region (sdeRegionClear) skip both.
+void evalRegionsBatch(const mf_context& ctx, const float3* p, size_t count, float* out)
+{
+    using namespace manifold::sde;
+    const SdeFractal fractal = ctx.fractal.view();
+    const float halfBand = sdeRegionHalfBand(fractal);
+    const float clearSkip = sdeRegionClearSkip(fractal);
+    const bool alike = sdeRegionCopiesAlike(fractal) == 1u;
+    RegionCache cache(ctx.planet, fractal);
+    struct Point {
+        SdeRegionQuery r;
+        SdeFractalFrame frame;
+        float planet = 0.0f;
+        bool havePlanet = false;
+        float own = 0.0f;
+        float clear = 0.0f;
+        float beyond = 1.0e20f; // see SdeRegionSum::beyond
+    };
+    std::vector<Point> points(count);
+    std::vector<FractalJob> jobs;
+    const auto planetAt = [&](size_t i) {
+        Point& pt = points[i];
+        if (!pt.havePlanet) {
+            pt.planet = sdePlanet(ctx.planet, p[i]);
+            pt.havePlanet = true;
+        }
+    };
+    for (size_t i = 0; i < count; ++i) {
+        Point& pt = points[i];
+        pt.clear = sdeRegionClear(ctx.planet, fractal, p[i]);
+        if (pt.clear >= clearSkip)
+            continue;
+        SdeRegionQuery r = sdeRegionFindStart(ctx.planet, fractal, p[i]);
+        const RegionCache::Cube* cubes = cache.around(r.cx, r.cy, r.cz);
+        int k = 0;
+        for (int x = r.cx - 1; x <= r.cx + 1; x++)
+            for (int y = r.cy - 1; y <= r.cy + 1; y++)
+                for (int z = r.cz - 1; z <= r.cz + 1; z++, k++)
+                    r = sdeRegionFindSite(r, x, y, z, cubes[k].site, cubes[k].filled);
+        pt.r = sdeRegionFindEnd(fractal, r);
+        const int own = (pt.r.ix - r.cx + 1) * 9 + (pt.r.iy - r.cy + 1) * 3 + (pt.r.iz - r.cz + 1);
+        pt.frame = cache.frame(pt.r.ix, pt.r.iy, pt.r.iz, cubes[own]);
+        if (sdeRegionUsesPlanet(fractal, pt.frame) == 1u)
+            planetAt(i);
+        if (pt.frame.filled == 1u)
+            jobs.push_back({i, pt.frame, 0.0f});
+    }
+    runFractalJobs(fractal, p, jobs);
+
+    // Regions summed per point, in sdeRegions' order (the own region, then
+    // the members): b, and the distance d, or the index of the job that
+    // finishes it.
+    struct Neighbour {
+        float b;
+        float d;
+        size_t job;
+    };
+    constexpr size_t kNoJob = ~size_t{0};
+    std::vector<Neighbour> neighbours;
+    std::vector<size_t> firstNeighbour(count + 1, 0);
+    std::vector<FractalJob> nearJobs;
+    size_t next = 0;
+    for (size_t i = 0; i < count; ++i) {
+        Point& pt = points[i];
+        firstNeighbour[i] = neighbours.size();
+        if (pt.clear >= clearSkip)
+            continue;
+        float copy = 0.0f;
+        if (pt.frame.filled == 1u)
+            copy = jobs[next++].d;
+        pt.own = sdeRegionDistance(fractal, pt.frame, pt.planet, copy);
+        neighbours.push_back({0.0f, pt.own, kNoJob});
+        if (pt.r.apart >= 2.0f * halfBand) {
+            pt.beyond = pt.r.apart;
+            continue;
+        }
+        const SdeRegionQuery& r = pt.r;
+        const RegionCache::Cube* cubes = cache.around(r.cx, r.cy, r.cz);
+        int k = 0;
+        for (int x = r.cx - 1; x <= r.cx + 1; x++)
+            for (int y = r.cy - 1; y <= r.cy + 1; y++)
+                for (int z = r.cz - 1; z <= r.cz + 1; z++) {
+                    const RegionCache::Cube& cube = cubes[k++];
+                    if (x == r.ix && y == r.iy && z == r.iz)
+                        continue;
+                    const float b = sdeRegionBorder(fractal, r, cube.site);
+                    if (b >= 2.0f * halfBand) {
+                        pt.beyond = std::min(pt.beyond, b);
+                        continue;
+                    }
+                    if (alike && sdeRegionFilled(fractal, cube.h) == pt.frame.filled)
+                        continue; // the same world as the own region's: no band
+                    const SdeFractalFrame other = cache.frame(x, y, z, cube);
+                    if (sdeRegionUsesPlanet(fractal, other) == 1u)
+                        planetAt(i);
+                    if (other.filled == 1u) {
+                        neighbours.push_back({b, 0.0f, nearJobs.size()});
+                        nearJobs.push_back({i, other, 0.0f});
+                    } else {
+                        neighbours.push_back({b, sdeRegionDistance(fractal, other, pt.planet, 0.0f), kNoJob});
+                    }
+                }
+    }
+    firstNeighbour[count] = neighbours.size();
+    runFractalJobs(fractal, p, nearJobs);
+
+    for (size_t i = 0; i < count; ++i) {
+        const Point& pt = points[i];
+        if (pt.clear >= clearSkip) {
+            out[i] = pt.clear;
+            continue;
+        }
+        SdeRegionSum s = sdeRegionSumStart();
+        for (size_t j = firstNeighbour[i]; j < firstNeighbour[i + 1]; ++j) {
+            const Neighbour& n = neighbours[j];
+            float d = n.d;
+            if (n.job != kNoJob)
+                d = sdeRegionDistance(fractal, nearJobs[n.job].frame, pt.planet, nearJobs[n.job].d);
+            s = sdeRegionSumAdd(s, n.b, halfBand, d);
+        }
+        out[i] = sdeRegionSumFinish(fractal, pt.r, sdeRegionSumBeyond(s, pt.beyond), pt.own);
+        if (pt.clear > 0.0f)
+            out[i] = std::max(out[i], pt.clear);
+    }
+}
+
 // evalSde for count points, with identical results. Fractals run through
 // sdeFractalUnitsBatch, so evaluate as many points per call as you can.
 void evalSdeBatch(const mf_context& ctx, const float3* p, size_t count, float* out)
 {
     using namespace manifold::sde;
     const SdeCarveGrid grid = ctx.grid.view();
+    const SdeFractal fractal = ctx.fractal.view();
     if (ctx.fractal.steps.empty()) {
         for (size_t i = 0; i < count; ++i)
-            out[i] = sdeApplyCarveGrid(sdePlanet(ctx.planet, p[i]), p[i], grid);
-        return;
-    }
-
-    // sdeFractal into b[i] for the points with need[i], with those inside the
-    // bound gathered into batches.
-    const SdeFractal fractal = ctx.fractal.view();
-    const auto fractalBatch = [&](const bool* need, float* b) {
-        const float skip = sdeFractalSkipDistance(fractal);
-        size_t index[kSdeFractalBatch];
-        float3 local[kSdeFractalBatch];
-        float units[kSdeFractalBatch];
-        uint32_t n = 0;
-        const auto flush = [&] {
-            sdeFractalUnitsBatch(fractal, local, n, units);
-            for (uint32_t j = 0; j < n; ++j)
-                b[index[j]] = sdeFractalMetres(fractal, units[j], b[index[j]]);
-            n = 0;
-        };
+            out[i] = sdePlanet(ctx.planet, p[i]);
+    } else if (fractal.regions == 1u && sdeRegionCopiesAlike(fractal) == 1u && fractal.regionFraction <= 0.0f) {
+        for (size_t i = 0; i < count; ++i) // every region the planet alone, as sdeWorld has it
+            out[i] = sdePlanet(ctx.planet, p[i]);
+    } else if (fractal.regions == 1u && !(sdeRegionCopiesAlike(fractal) == 1u && fractal.regionFraction >= 1.0f)) {
+        evalRegionsBatch(ctx, p, count, out);
+    } else { // no regions, or every region the fractal
+        std::vector<FractalJob> jobs(count);
+        const SdeFractalFrame frame = sdeFractalFrame(fractal);
+        for (size_t i = 0; i < count; ++i)
+            jobs[i] = {i, frame, 0.0f};
+        runFractalJobs(fractal, p, jobs);
         for (size_t i = 0; i < count; ++i) {
-            if (need && !need[i])
-                continue;
-            b[i] = sdeFractalToBound(fractal, p[i]);
-            if (b[i] > skip)
-                continue;
-            index[n] = i;
-            local[n] = sdeFractalLocal(fractal, p[i]);
-            if (++n == kSdeFractalBatch)
-                flush();
-        }
-        if (n > 0)
-            flush();
-    };
-
-    if (fractal.combine == kSdeCombineMorph) {
-        // sdeWorld's morph branch, step for step.
-        std::vector<SdeRegion> regions(count);
-        std::vector<float> a(count), b(count);
-        std::unique_ptr<bool[]> need(new bool[count]);
-        for (size_t i = 0; i < count; ++i) {
-            regions[i] = sdeRegionAt(ctx.planet, fractal, p[i]);
-            need[i] = true;
-            if (regions[i].w <= 0.0f) {
-                a[i] = sdePlanet(ctx.planet, p[i]);
-                need[i] = !(regions[i].toOther >= std::fabs(a[i]));
-                out[i] = a[i];
-            }
-        }
-        fractalBatch(need.get(), b.data());
-        for (size_t i = 0; i < count; ++i) {
-            if (!need[i])
-                continue;
-            const SdeRegion& r = regions[i];
-            if (r.w <= 0.0f)
-                out[i] = sdeMorph(fractal, r, a[i], b[i]);
-            else if (r.w >= 1.0f && r.toOther >= std::fabs(b[i]))
-                out[i] = b[i];
-            else
-                out[i] = sdeMorph(fractal, r, sdePlanet(ctx.planet, p[i]), b[i]);
-        }
-    } else {
-        fractalBatch(nullptr, out);
-        if (fractal.combine != kSdeCombineReplace)
-            for (size_t i = 0; i < count; ++i)
+            out[i] = jobs[i].d;
+            if (fractal.combine != kSdeCombineReplace)
                 out[i] = sdeCombine(fractal.combine, sdePlanet(ctx.planet, p[i]), out[i], fractal.blend);
+        }
     }
     for (size_t i = 0; i < count; ++i)
         out[i] = sdeApplyCarveGrid(out[i], p[i], grid);
@@ -940,6 +1159,12 @@ void mf_default_planet_params(mf_planet_params* out_params)
         *out_params = {{0.0f, 0.0f, 0.0f}, 2500.0f, 90.0f, 0.004f, 6u, 1337u};
 }
 
+void mf_default_region_params(mf_region_params* out_params)
+{
+    if (out_params)
+        *out_params = {1u, 1500.0f, 0.5f, 50.0f, 0u, 0.3f, 150.0f, 1500.0f, MF_REGION_ANCHOR_WORLD, 0.0f, 0.0f};
+}
+
 mf_result mf_create(const mf_planet_params* params, mf_context** out_ctx)
 {
     if (!out_ctx)
@@ -1261,7 +1486,7 @@ mf_result mf_fractal_preset(uint32_t preset_id, const float center[3], float rad
     const Preset p = preset(preset_id);
     const uint32_t loop = static_cast<uint32_t>(p.loop.size());
     *out_params = {{center[0], center[1], center[2]}, radius / p.extent, radius, 1.0f, p.iterations, 0, loop,
-                   MF_COMBINE_REPLACE, 0.0f, 0.0f, 0.0f, 0.0f, 0u};
+                   MF_COMBINE_REPLACE, 0.0f, {}};
     *out_count = loop + 1;
     for (uint32_t i = 0; i < std::min(capacity, *out_count); ++i)
         out_steps[i] = i < loop ? p.loop[i] : p.shape;
