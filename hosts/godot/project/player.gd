@@ -9,6 +9,7 @@ extends CharacterBody3D
 ## mesh, falls into a hole carved beneath it, and that a mound filled in
 ## beside it reaches the collision mesh; prints SELFTEST PASS/FAIL.
 ## Add `--world N` to start on a fractal preset (see ManifoldWorld.world).
+## Add `--interior-spacing N` to mesh with ManifoldWorld.interior_spacing.
 
 @export var world_path: NodePath
 @export var walk_speed := 6.0
@@ -33,6 +34,9 @@ func _ready() -> void:
 	var world_arg := args.find("--world")
 	if world_arg >= 0 and world_arg + 1 < args.size():
 		world.world = int(args[world_arg + 1])
+	var spacing_arg := args.find("--interior-spacing")
+	if spacing_arg >= 0 and spacing_arg + 1 < args.size():
+		world.interior_spacing = int(args[spacing_arg + 1])
 	# Just off the axis, which fractals often only graze.
 	var ground: Vector3 = world.surface_point(Vector3(0.05, 1.0, 0.03))
 	global_position = ground + world.up_at(ground) * 2.0

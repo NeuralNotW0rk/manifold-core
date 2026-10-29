@@ -81,6 +81,10 @@ public:
     float get_cell_size() const { return cell_size_; }
     void set_cells(int cells);
     int get_cells() const { return cells_; }
+    // mf_mesh_params.interior_spacing: 0 proves rock solid; 2-4 guesses it
+    // from samples that many cells apart, losing pockets that fit between.
+    void set_interior_spacing(int spacing);
+    int get_interior_spacing() const { return interior_spacing_; }
     void set_material(const godot::Ref<godot::Material>& material);
     godot::Ref<godot::Material> get_material() const { return material_; }
     void set_raymarch_material(const godot::Ref<godot::ShaderMaterial>& material);
@@ -123,6 +127,7 @@ private:
     godot::NodePath viewer_path_;
     float cell_size_ = 0.5f;
     int cells_ = 64;
+    int interior_spacing_ = 0;
     godot::Ref<godot::Material> material_;
     godot::Ref<godot::ShaderMaterial> raymarch_material_; // as set; never modified
     godot::Ref<godot::ShaderMaterial> draw_material_;     // the copy the quad draws with

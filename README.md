@@ -83,7 +83,7 @@ ctest --preset godot-debug
 
 Use `godot-release` for both instead to play: both builds load in the editor,
 but meshing fractals is about ten times slower in Debug (the tree planet
-remeshes in ~550 ms rather than ~55 ms).
+remeshes in ~550 ms rather than ~50 ms).
 
 The build copies the extension into `hosts/godot/project/bin/` and the shared
 SDE headers into `hosts/godot/project/shared/`; open `hosts/godot/project` in
@@ -101,6 +101,15 @@ a scale in metres. Pick a preset from the `world` dropdown (or pass
 its folds in the inspector; the shader is rebuilt with the steps baked in on
 every edit, and a running game remeshes too. Edits Manifold rejects, such as
 a zero scale, leave the world as it was and print a warning.
+
+The mesher can prove air empty inside fractals but rarely rock solid: a
+fractal's distance estimate inside rock is far too small. ManifoldWorld's
+`interior_spacing` (`mf_mesh_params.interior_spacing`, or `-- --interior-spacing N`)
+trades exactness for speed: at 2, rock is guessed from samples every second
+grid point, which halves the tree planet's remesh time, but air pockets that
+fit between the samples (narrower than about 1.4 m at 0.5 m cells) are filled
+in for collision while the raymarcher still draws them. 0, the default,
+proves everything.
 
 Fractals reach shaders in one of two ways (see `manifold/shared/sde_fractal.h`):
 `sde_fractal_interpreter.h` reads the steps from a buffer and runs any fractal

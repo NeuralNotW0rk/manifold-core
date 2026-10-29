@@ -332,6 +332,7 @@ std::unique_ptr<ManifoldWorld::MeshJob> ManifoldWorld::make_job(const Vector3& c
         job->params.origin[a] = std::floor((center[a] - 0.5f * extent) / snap) * snap;
     job->params.cell_size = cell_size_;
     job->params.cells[0] = job->params.cells[1] = job->params.cells[2] = static_cast<uint32_t>(cells_);
+    job->params.interior_spacing = static_cast<uint32_t>(interior_spacing_);
     job->center = center;
     return job;
 }
@@ -493,6 +494,12 @@ void ManifoldWorld::set_cells(int cells)
     dirty_ = true;
 }
 
+void ManifoldWorld::set_interior_spacing(int spacing)
+{
+    interior_spacing_ = std::clamp(spacing, 0, 4);
+    dirty_ = true;
+}
+
 void ManifoldWorld::set_material(const godot::Ref<godot::Material>& material)
 {
     material_ = material;
@@ -541,6 +548,8 @@ void ManifoldWorld::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_cell_size"), &ManifoldWorld::get_cell_size);
     ClassDB::bind_method(D_METHOD("set_cells", "cells"), &ManifoldWorld::set_cells);
     ClassDB::bind_method(D_METHOD("get_cells"), &ManifoldWorld::get_cells);
+    ClassDB::bind_method(D_METHOD("set_interior_spacing", "spacing"), &ManifoldWorld::set_interior_spacing);
+    ClassDB::bind_method(D_METHOD("get_interior_spacing"), &ManifoldWorld::get_interior_spacing);
     ClassDB::bind_method(D_METHOD("set_material", "material"), &ManifoldWorld::set_material);
     ClassDB::bind_method(D_METHOD("get_material"), &ManifoldWorld::get_material);
     ClassDB::bind_method(D_METHOD("set_raymarch_material", "material"), &ManifoldWorld::set_raymarch_material);
@@ -561,6 +570,8 @@ void ManifoldWorld::_bind_methods()
                  "set_cell_size", "get_cell_size");
     ADD_PROPERTY(PropertyInfo(Variant::INT, "cells", godot::PROPERTY_HINT_RANGE, "8,256,8"), "set_cells",
                  "get_cells");
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "interior_spacing", godot::PROPERTY_HINT_RANGE, "0,4,1"),
+                 "set_interior_spacing", "get_interior_spacing");
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", godot::PROPERTY_HINT_RESOURCE_TYPE, "Material"),
                  "set_material", "get_material");
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "raymarch_material", godot::PROPERTY_HINT_RESOURCE_TYPE,

@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 4u
+#define MF_API_VERSION 5u
 
 typedef struct mf_context mf_context;
 
@@ -259,6 +259,16 @@ typedef struct mf_mesh_params {
     float origin[3];   /* minimum corner of the region */
     float cell_size;   /* grid spacing, metres; > 0 */
     uint32_t cells[3]; /* grid cells per axis, each >= 1; the region ends at origin + cells * cell_size */
+    /* 0 or 1: off. n >= 2: guess where the ground is solid instead of proving
+     * it, which mf_classify_box rarely can inside fractals. Each block that
+     * may hold surface is sampled every n grid points (at most 4, the
+     * mesher's block size); if every sample is rock, its other points are
+     * taken as rock without evaluating them. Fractal rock then meshes several
+     * times faster, but air pockets that fit between the samples are lost: at
+     * spacing s = n * cell_size, any pocket or chamber wider than about
+     * 1.7 s in every direction is always kept, and any tunnel wider than
+     * about 1.4 s across. The mesh stays closed either way. */
+    uint32_t interior_spacing;
 } mf_mesh_params;
 
 /* Read-only view of a mesh, valid until mf_mesh_destroy. */
@@ -272,7 +282,7 @@ typedef struct mf_mesh_data {
 
 /* Meshes the surface inside a region with Surface Nets, carves included.
  * Blocks of the region that mf_classify_box proves empty or solid are
- * skipped without evaluating the SDE. The mesh is closed where the surface is
+ * skipped without evaluating the SDE (see also interior_spacing). The mesh is closed where the surface is
  * enclosed by the region, and open where the surface leaves it. At most 2^24
  * cells per call. */
 MF_API mf_result mf_mesh_region(const mf_context* ctx, const mf_mesh_params* params, mf_mesh** out_mesh);

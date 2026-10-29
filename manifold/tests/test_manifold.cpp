@@ -664,9 +664,9 @@ struct Mesh {
 
 Vec3 cross(Vec3 a, Vec3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
 
-Mesh meshRegion(const mf_context* ctx, Vec3 origin, float cellSize, uint32_t cells)
+Mesh meshRegion(const mf_context* ctx, Vec3 origin, float cellSize, uint32_t cells, uint32_t interiorSpacing = 0)
 {
-    const mf_mesh_params params = {{origin.x, origin.y, origin.z}, cellSize, {cells, cells, cells}};
+    const mf_mesh_params params = {{origin.x, origin.y, origin.z}, cellSize, {cells, cells, cells}, interiorSpacing};
     mf_mesh* handle = nullptr;
     EXPECT(mf_mesh_region(ctx, &params, &handle) == MF_OK);
     Mesh mesh;
@@ -775,6 +775,66 @@ void testMeshClosedVoid(mf_context* ctx)
     if (unpaired || worstRadius >= 0.25f * cell)
         std::printf("void mesh: %d unpaired edges, V-E+F=%lld, worst radius error %.3f m, volume ratio %.4f\n",
                     unpaired, v - e + f, worstRadius, -volume / sphere);
+    mf_carve_clear(ctx);
+}
+
+int unpairedEdges(const Mesh& mesh)
+{
+    const auto edges = directedEdges(mesh);
+    int unpaired = 0;
+    for (const auto& [edge, uses] : edges) {
+        const auto reverse = edges.find({edge.second, edge.first});
+        unpaired += uses != 1 || reverse == edges.end() || reverse->second != 1;
+    }
+    return unpaired;
+}
+
+// interior_spacing guesses rock: pockets that fit between its samples are
+// lost, bigger ones are meshed exactly as without it, and the mesh stays
+// closed whatever the guesses.
+void testMeshInteriorSpacing(mf_context* ctx)
+{
+    // Deep rock, 50 m under the lowest ground, in a region of 16 cells of
+    // 0.5 m: samples every 2 cells fall on even cells, so p, at cell 9 on
+    // every axis, is a grid point 0.87 m from the nearest sample.
+    const Vec3 origin{-4.0f, 2446.0f, -4.0f};
+    const Vec3 p = origin + Vec3{4.5f, 4.5f, 4.5f};
+    const auto mesh = [&](uint32_t spacing) { return meshRegion(ctx, origin, 0.5f, 16, spacing); };
+    EXPECT(mesh(0).positions.empty());
+
+    mf_carve pocket = makeCarve(p, 0.3f, MF_CARVE_SUBTRACT);
+    EXPECT(mf_carve_add(ctx, &pocket) == MF_OK);
+    EXPECT(!mesh(0).positions.empty());
+    EXPECT(mesh(1).indices == mesh(0).indices); // 1 is off
+    EXPECT(mesh(2).positions.empty());          // fits between the samples
+    mf_carve_clear(ctx);
+
+    pocket.radius = 1.0f; // wider than 1.73 * 1 m: a sample lands inside
+    EXPECT(mf_carve_add(ctx, &pocket) == MF_OK);
+    const Mesh exact = mesh(0), guessed = mesh(2);
+    EXPECT(!exact.positions.empty() && guessed.indices == exact.indices);
+    mf_carve_clear(ctx);
+
+    // Many small pockets, some lost to the guesses and some cut by blocks the
+    // samples call rock: what survives has no holes. (Pockets this small
+    // also give Surface Nets edges shared by several triangles, with or
+    // without guessing, so the mesh isn't checked for being manifold.)
+    Rng rng;
+    for (int i = 0; i < 16; ++i) {
+        const mf_carve c = makeCarve(p + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 3.0f,
+                                     0.2f + 0.3f * rng.next(), MF_CARVE_SUBTRACT);
+        EXPECT(mf_carve_add(ctx, &c) == MF_OK);
+    }
+    const Mesh all = mesh(0), some = mesh(2);
+    EXPECT(!some.positions.empty() && some.positions.size() < all.positions.size());
+    for (const Mesh* m : {&all, &some}) {
+        const auto edges = directedEdges(*m);
+        int open = 0;
+        for (const auto& edge : edges)
+            open += edges.find({edge.first.second, edge.first.first}) == edges.end();
+        EXPECT(open == 0);
+    }
+    std::printf("DIAG %zu %zu\n", all.positions.size(), some.positions.size());
     mf_carve_clear(ctx);
 }
 
@@ -1296,6 +1356,7 @@ int main(int argc, char** argv)
     testCarveOps(ctx);
     testSurfaceCells(ctx);
     testMeshClosedVoid(ctx);
+    testMeshInteriorSpacing(ctx);
     testMeshTerrain(ctx);
     testMeshSkipsAndRejects(ctx);
     testCloneAndThreads(ctx);

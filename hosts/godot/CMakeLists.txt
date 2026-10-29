@@ -68,17 +68,22 @@ if(MANIFOLD_BUILD_TESTS AND MANIFOLD_GODOT_EXECUTABLE)
   add_test(NAME godot_player_selftest_fractal
     COMMAND ${MANIFOLD_GODOT_EXECUTABLE} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR} -- --selftest --world 4
   )
+  # And with its rock guessed from samples instead of proven solid.
+  add_test(NAME godot_player_selftest_interior
+    COMMAND ${MANIFOLD_GODOT_EXECUTABLE} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR}
+            -- --selftest --world 4 --interior-spacing 2
+  )
   # Fractals authored as ManifoldFractal/ManifoldFold resources.
   add_test(NAME godot_fractal_resources
     COMMAND ${MANIFOLD_GODOT_EXECUTABLE} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR}
             --script res://tests/fractal_resources.gd
   )
   set_tests_properties(godot_import godot_extension_loads godot_player_selftest godot_player_selftest_fractal
-    godot_fractal_resources PROPERTIES
+    godot_player_selftest_interior godot_fractal_resources PROPERTIES
     FIXTURES_REQUIRED godot_project
   )
   set_tests_properties(godot_extension_loads godot_player_selftest godot_player_selftest_fractal
-    godot_fractal_resources PROPERTIES
+    godot_player_selftest_interior godot_fractal_resources PROPERTIES
     DEPENDS godot_import)
   set_tests_properties(godot_fractal_resources PROPERTIES
     PASS_REGULAR_EXPRESSION "FRACTAL TEST PASS"
@@ -89,7 +94,7 @@ if(MANIFOLD_BUILD_TESTS AND MANIFOLD_GODOT_EXECUTABLE)
     PASS_REGULAR_EXPRESSION "Manifold API v[0-9]+ ready"
     FAIL_REGULAR_EXPRESSION "ERROR|Can't open dynamic library"
   )
-  set_tests_properties(godot_player_selftest godot_player_selftest_fractal PROPERTIES
+  set_tests_properties(godot_player_selftest godot_player_selftest_fractal godot_player_selftest_interior PROPERTIES
     PASS_REGULAR_EXPRESSION "SELFTEST PASS"
     FAIL_REGULAR_EXPRESSION "SELFTEST FAIL|ERROR"
     TIMEOUT 60

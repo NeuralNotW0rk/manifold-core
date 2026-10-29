@@ -593,8 +593,10 @@ struct mf_mesh {
 namespace {
 
 constexpr uint64_t kMaxMeshCells = uint64_t(1) << 24;
-// Cells per side of the blocks that mf_classify_box may skip.
-constexpr uint32_t kMeshBlock = 8;
+// Cells per side of the blocks that mf_classify_box may skip. Smaller blocks
+// prove more of a planet's rock solid; 4 is as fast as 8 on fractals and
+// faster than 2.
+constexpr uint32_t kMeshBlock = 4;
 
 // Unit gradient of the SDE (pointing into air), from samples at p + kNormalTaps[t] * e.
 const float3 kNormalTaps[4] = {float3(1.0f, -1.0f, -1.0f), float3(-1.0f, -1.0f, 1.0f), float3(-1.0f, 1.0f, -1.0f),
@@ -628,13 +630,15 @@ void buildMesh(const mf_context& ctx, const mf_mesh_params& params, mf_mesh& mes
     };
 
     // Classify blocks, evaluate the SDE only at the points of blocks that may
-    // hold surface, and give the rest the sign their block was proven to have.
-    // Points shared with a surface block are evaluated, and signs always agree.
+    // hold surface, and give the rest the sign their block was proven (or,
+    // with interior_spacing, guessed) to have. Points shared with a surface
+    // block are evaluated, and signs always agree.
     const uint32_t blocks[3] = {(n[0] + kMeshBlock - 1) / kMeshBlock, (n[1] + kMeshBlock - 1) / kMeshBlock,
                                 (n[2] + kMeshBlock - 1) / kMeshBlock};
     struct Block {
         uint32_t lo[3], hi[3]; // cell range [lo, hi)
         mf_box_class cls;
+        bool guessed = false; // solid by interior sampling, not proven
     };
     std::vector<Block> blockList;
     blockList.reserve(size_t(blocks[0]) * blocks[1] * blocks[2]);
@@ -661,23 +665,91 @@ void buildMesh(const mf_context& ctx, const mf_mesh_params& params, mf_mesh& mes
         pending.clear();
         pendingAt.clear();
     };
-    for (const Block& b : blockList) {
-        if (b.cls != MF_BOX_SURFACE)
-            continue;
-        for (uint32_t k = b.lo[2]; k <= b.hi[2]; ++k)
-            for (uint32_t j = b.lo[1]; j <= b.hi[1]; ++j)
-                for (uint32_t i = b.lo[0]; i <= b.hi[0]; ++i) {
-                    float& v = values[pointIndex(i, j, k)];
-                    if (std::isnan(v)) {
-                        v = 0.0f; // queued
-                        pending.push_back(pointIndex(i, j, k));
-                        pendingAt.push_back(pointAt(i, j, k));
-                        if (pending.size() == kPendingBatch)
-                            evalPending();
-                    }
-                }
+    const auto queue = [&](uint32_t i, uint32_t j, uint32_t k) {
+        float& v = values[pointIndex(i, j, k)];
+        if (!std::isnan(v))
+            return;
+        v = 0.0f; // queued
+        pending.push_back(pointIndex(i, j, k));
+        pendingAt.push_back(pointAt(i, j, k));
+        if (pending.size() == kPendingBatch)
+            evalPending();
+    };
+    const auto evalSurfaceBlocks = [&] {
+        for (const Block& b : blockList) {
+            if (b.cls != MF_BOX_SURFACE)
+                continue;
+            for (uint32_t k = b.lo[2]; k <= b.hi[2]; ++k)
+                for (uint32_t j = b.lo[1]; j <= b.hi[1]; ++j)
+                    for (uint32_t i = b.lo[0]; i <= b.hi[0]; ++i)
+                        queue(i, j, k);
+        }
+        evalPending();
+    };
+
+    // Interior sampling (mf_mesh_params.interior_spacing): sample each block
+    // that may hold surface every `step` points along each axis, its far
+    // faces included, and guess it solid if every sample is rock.
+    const uint32_t step = std::min(params.interior_spacing, kMeshBlock);
+    if (step >= 2) {
+        const auto axisSamples = [&](const Block& b, int a, uint32_t* out) {
+            int count = 0;
+            for (uint32_t c = b.lo[a];; c += step) {
+                out[count++] = std::min(c, b.hi[a]);
+                if (c >= b.hi[a])
+                    return count;
+            }
+        };
+        const auto forEachSample = [&](const Block& b, auto fn) {
+            uint32_t s[3][kMeshBlock + 1];
+            const int count[3] = {axisSamples(b, 0, s[0]), axisSamples(b, 1, s[1]), axisSamples(b, 2, s[2])};
+            for (int z = 0; z < count[2]; ++z)
+                for (int y = 0; y < count[1]; ++y)
+                    for (int x = 0; x < count[0]; ++x)
+                        fn(s[0][x], s[1][y], s[2][z]);
+        };
+        for (const Block& b : blockList)
+            if (b.cls == MF_BOX_SURFACE)
+                forEachSample(b, queue);
+        evalPending();
+        for (Block& b : blockList) {
+            if (b.cls != MF_BOX_SURFACE)
+                continue;
+            bool rock = true;
+            forEachSample(b, [&](uint32_t i, uint32_t j, uint32_t k) { rock = rock && values[pointIndex(i, j, k)] < 0.0f; });
+            if (rock) {
+                b.cls = MF_BOX_SOLID;
+                b.guessed = true;
+            }
+        }
     }
-    evalPending();
+
+    // Evaluate the blocks that may hold surface. A guessed block whose points
+    // shared with them turn out not to be rock can't be solid after all: it's
+    // evaluated too, which may in turn undo a neighbour's guess. So where a
+    // guess stands, every evaluated point around it is rock, and the mesh
+    // stays closed.
+    for (;;) {
+        evalSurfaceBlocks();
+        bool undone = false;
+        for (Block& b : blockList) {
+            if (!b.guessed || b.cls != MF_BOX_SOLID)
+                continue;
+            bool rock = true;
+            for (uint32_t k = b.lo[2]; k <= b.hi[2] && rock; ++k)
+                for (uint32_t j = b.lo[1]; j <= b.hi[1] && rock; ++j)
+                    for (uint32_t i = b.lo[0]; i <= b.hi[0] && rock; ++i) {
+                        const float v = values[pointIndex(i, j, k)];
+                        rock = std::isnan(v) || v < 0.0f;
+                    }
+            if (!rock) {
+                b.cls = MF_BOX_SURFACE;
+                undone = true;
+            }
+        }
+        if (!undone)
+            break;
+    }
     for (const Block& b : blockList) {
         if (b.cls == MF_BOX_SURFACE)
             continue;
