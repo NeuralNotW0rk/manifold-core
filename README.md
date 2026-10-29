@@ -110,6 +110,13 @@ rounds the joins, but fractals' distance estimates run small, so with most
 fractals it also raises or lowers the ground by up to blend / 4 all around
 them (see `mf_combine_op`); leave it at 0 for those.
 
+`combine` = Morph regions makes some regions of the planet fractal instead:
+seeded 3D noise picks them (`region_size`, `region_threshold`, `region_seed`),
+and across a band at least `region_transition` metres wide the ground morphs
+from one to the other. The distance estimate there is kept safe to raymarch
+and mesh by bounding how fast the mix can change; seen from 1.5 km up, a morph
+world costs about 1.5x the planet alone.
+
 The mesher can prove air empty inside fractals but rarely rock solid: a
 fractal's distance estimate inside rock is far too small. ManifoldWorld's
 `interior_spacing` (`mf_mesh_params.interior_spacing`, or `-- --interior-spacing N`)
@@ -163,6 +170,7 @@ for an engine-agnostic core, with an engine spike added before ML.
    with its demo scenes as presets ✓; shaders specialised per fractal
    (`mf_fractal_source`) in the native and Godot hosts ✓; CPU evaluation in batches ✓;
    fractals authored as Godot resources and edited live ✓; combined with the planet
-   (replace, union, subtract, intersect, rounded joins) ✓; then regions that morph
-   between planet and fractal
+   (replace, union, subtract, intersect, rounded joins) ✓; regions from noise that
+   morph between planet and fractal ✓; next, varying the fractal itself by region
+   and seed
 6. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

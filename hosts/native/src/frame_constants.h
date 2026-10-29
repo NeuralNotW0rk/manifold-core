@@ -47,6 +47,10 @@ struct FrameConstants {
     uint32_t fractalStepCount;
     uint32_t fractalCombine;
     float fractalBlend;
+    float fractalRegionSize;
+    float fractalRegionThreshold;
+    float fractalRegionTransition;
+    uint32_t fractalRegionSeed;
     uint32_t fractalPadding[2];
 };
 
@@ -56,4 +60,4 @@ static_assert(offsetof(FrameConstants, addMax) == 96, "FrameConstants layout mus
 static_assert(offsetof(FrameConstants, planetCenter) == 128, "FrameConstants layout must match raymarch.slang");
 static_assert(offsetof(FrameConstants, fractalSteps) == 160, "FrameConstants layout must match raymarch.slang");
 static_assert(offsetof(FrameConstants, fractalCenter) == 176, "FrameConstants layout must match raymarch.slang");
-static_assert(sizeof(FrameConstants) == 224, "FrameConstants layout must match raymarch.slang");
+static_assert(sizeof(FrameConstants) == 240, "FrameConstants layout must match raymarch.slang");

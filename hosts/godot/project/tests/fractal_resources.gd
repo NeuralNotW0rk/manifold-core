@@ -83,6 +83,15 @@ func _process(_delta: float) -> bool:
 	elif _frame == 4:
 		var depth := _depth()
 		_check(depth > 300.0 and depth < 600.0, "combine reached the world: ground at depth %.1f" % depth)
+		# Morph regions with a threshold the noise never reaches: all fractal.
+		_world.fractal.combine = 4
+		_world.fractal.region_threshold = -10.0
+	elif _frame == 5:
+		_check(is_equal_approx(_depth(), 2800.0), "morph regions reached the world: all fractal")
+		_world.fractal.region_threshold = 10.0 # and all planet
+	elif _frame == 6:
+		var depth := _depth()
+		_check(depth > 300.0 and depth < 600.0, "morph regions: all planet, ground at depth %.1f" % depth)
 		_world.world = 0
 		_check(_world.world == 0 and _world.fractal != null and _world.fractal.loop.size() > 0, "world picks a preset")
 		_world.world = -1

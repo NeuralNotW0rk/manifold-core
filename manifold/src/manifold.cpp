@@ -57,7 +57,11 @@ struct Fractal {
                 params.loop_count,
                 static_cast<uint32_t>(steps.size()),
                 params.combine,
-                params.blend};
+                params.blend,
+                params.region_size,
+                params.region_threshold,
+                params.region_transition,
+                params.region_seed};
     }
 };
 
@@ -306,7 +310,10 @@ bool isValid(const mf_fractal_params& p, uint32_t count)
     return isFinite3(p.center) && p.scale > 0.0f && isFinite(p.scale) && p.bound_radius >= 0.0f
         && isFinite(p.bound_radius) && p.step_scale > 0.0f && p.step_scale <= 1.0f
         && p.iterations <= MF_MAX_FRACTAL_ITERATIONS && p.head_count <= count && p.loop_count <= count - p.head_count
-        && p.combine <= MF_COMBINE_INTERSECT && p.blend >= 0.0f && isFinite(p.blend);
+        && p.combine <= MF_COMBINE_MORPH && p.blend >= 0.0f && isFinite(p.blend)
+        && (p.combine != MF_COMBINE_MORPH
+            || (p.region_size > 0.0f && isFinite(p.region_size) && isFinite(p.region_threshold)
+                && p.region_transition > 0.0f && isFinite(p.region_transition)));
 }
 
 // A float literal in the shared shader subset that reads back as exactly v.
@@ -484,33 +491,68 @@ void evalSdeBatch(const mf_context& ctx, const float3* p, size_t count, float* o
         return;
     }
 
-    // sdeFractal, with the points inside the bound gathered into batches.
+    // sdeFractal into b[i] for the points with need[i], with those inside the
+    // bound gathered into batches.
     const SdeFractal fractal = ctx.fractal.view();
-    const float skip = sdeFractalSkipDistance(fractal);
-    size_t index[kSdeFractalBatch];
-    float3 local[kSdeFractalBatch];
-    float units[kSdeFractalBatch];
-    uint32_t n = 0;
-    const auto flush = [&] {
-        sdeFractalUnitsBatch(fractal, local, n, units);
-        for (uint32_t j = 0; j < n; ++j)
-            out[index[j]] = sdeFractalMetres(fractal, units[j], out[index[j]]);
-        n = 0;
-    };
-    for (size_t i = 0; i < count; ++i) {
-        out[i] = sdeFractalToBound(fractal, p[i]);
-        if (out[i] > skip)
-            continue;
-        index[n] = i;
-        local[n] = sdeFractalLocal(fractal, p[i]);
-        if (++n == kSdeFractalBatch)
+    const auto fractalBatch = [&](const bool* need, float* b) {
+        const float skip = sdeFractalSkipDistance(fractal);
+        size_t index[kSdeFractalBatch];
+        float3 local[kSdeFractalBatch];
+        float units[kSdeFractalBatch];
+        uint32_t n = 0;
+        const auto flush = [&] {
+            sdeFractalUnitsBatch(fractal, local, n, units);
+            for (uint32_t j = 0; j < n; ++j)
+                b[index[j]] = sdeFractalMetres(fractal, units[j], b[index[j]]);
+            n = 0;
+        };
+        for (size_t i = 0; i < count; ++i) {
+            if (need && !need[i])
+                continue;
+            b[i] = sdeFractalToBound(fractal, p[i]);
+            if (b[i] > skip)
+                continue;
+            index[n] = i;
+            local[n] = sdeFractalLocal(fractal, p[i]);
+            if (++n == kSdeFractalBatch)
+                flush();
+        }
+        if (n > 0)
             flush();
+    };
+
+    if (fractal.combine == kSdeCombineMorph) {
+        // sdeWorld's morph branch, step for step.
+        std::vector<SdeRegion> regions(count);
+        std::vector<float> a(count), b(count);
+        std::unique_ptr<bool[]> need(new bool[count]);
+        for (size_t i = 0; i < count; ++i) {
+            regions[i] = sdeRegionAt(ctx.planet, fractal, p[i]);
+            need[i] = true;
+            if (regions[i].w <= 0.0f) {
+                a[i] = sdePlanet(ctx.planet, p[i]);
+                need[i] = !(regions[i].toOther >= std::fabs(a[i]));
+                out[i] = a[i];
+            }
+        }
+        fractalBatch(need.get(), b.data());
+        for (size_t i = 0; i < count; ++i) {
+            if (!need[i])
+                continue;
+            const SdeRegion& r = regions[i];
+            if (r.w <= 0.0f)
+                out[i] = sdeMorph(fractal, r, a[i], b[i]);
+            else if (r.w >= 1.0f && r.toOther >= std::fabs(b[i]))
+                out[i] = b[i];
+            else
+                out[i] = sdeMorph(fractal, r, sdePlanet(ctx.planet, p[i]), b[i]);
+        }
+    } else {
+        fractalBatch(nullptr, out);
+        if (fractal.combine != kSdeCombineReplace)
+            for (size_t i = 0; i < count; ++i)
+                out[i] = sdeCombine(fractal.combine, sdePlanet(ctx.planet, p[i]), out[i], fractal.blend);
     }
-    if (n > 0)
-        flush();
-    if (fractal.combine != kSdeCombineReplace)
-        for (size_t i = 0; i < count; ++i)
-            out[i] = sdeCombine(fractal.combine, sdePlanet(ctx.planet, p[i]), out[i], fractal.blend);
     for (size_t i = 0; i < count; ++i)
         out[i] = sdeApplyCarveGrid(out[i], p[i], grid);
 }
@@ -1219,7 +1261,7 @@ mf_result mf_fractal_preset(uint32_t preset_id, const float center[3], float rad
     const Preset p = preset(preset_id);
     const uint32_t loop = static_cast<uint32_t>(p.loop.size());
     *out_params = {{center[0], center[1], center[2]}, radius / p.extent, radius, 1.0f, p.iterations, 0, loop,
-                   MF_COMBINE_REPLACE, 0.0f};
+                   MF_COMBINE_REPLACE, 0.0f, 0.0f, 0.0f, 0.0f, 0u};
     *out_count = loop + 1;
     for (uint32_t i = 0; i < std::min(capacity, *out_count); ++i)
         out_steps[i] = i < loop ? p.loop[i] : p.shape;

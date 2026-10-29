@@ -37,6 +37,10 @@ struct SdeFractal
     uint stepCount;
     uint combine;
     float blend;
+    float regionSize;
+    float regionThreshold;
+    float regionTransition;
+    uint regionSeed;
 };
 
 SdeFractalStep sdeLoadFractalStep(SdeFractal fractal, uint index) { return gFractalSteps[index]; }

@@ -277,13 +277,37 @@ void ManifoldFractal::set_iterations(int iterations)
 
 void ManifoldFractal::set_combine(int combine)
 {
-    combine_ = std::clamp(combine, static_cast<int>(MF_COMBINE_REPLACE), static_cast<int>(MF_COMBINE_INTERSECT));
+    combine_ = std::clamp(combine, static_cast<int>(MF_COMBINE_REPLACE), static_cast<int>(MF_COMBINE_MORPH));
     emit_changed();
 }
 
 void ManifoldFractal::set_blend(float blend)
 {
     blend_ = blend;
+    emit_changed();
+}
+
+void ManifoldFractal::set_region_size(float size)
+{
+    region_size_ = size;
+    emit_changed();
+}
+
+void ManifoldFractal::set_region_threshold(float threshold)
+{
+    region_threshold_ = threshold;
+    emit_changed();
+}
+
+void ManifoldFractal::set_region_transition(float transition)
+{
+    region_transition_ = transition;
+    emit_changed();
+}
+
+void ManifoldFractal::set_region_seed(int seed)
+{
+    region_seed_ = static_cast<uint32_t>(seed);
     emit_changed();
 }
 
@@ -342,7 +366,8 @@ void ManifoldFractal::to_manifold(const float planet_center[3], mf_fractal_param
     };
     steps.clear();
     params = {{center[0], center[1], center[2]}, scale_, bound_radius_, step_scale_,
-              static_cast<uint32_t>(iterations_), 0, 0, static_cast<uint32_t>(combine_), blend_};
+              static_cast<uint32_t>(iterations_), 0, 0, static_cast<uint32_t>(combine_), blend_,
+              region_size_, region_threshold_, region_transition_, region_seed_};
     params.head_count = append(head_);
     params.loop_count = append(loop_);
     append(tail_);
@@ -369,6 +394,14 @@ void ManifoldFractal::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_combine"), &ManifoldFractal::get_combine);
     ClassDB::bind_method(D_METHOD("set_blend", "blend"), &ManifoldFractal::set_blend);
     ClassDB::bind_method(D_METHOD("get_blend"), &ManifoldFractal::get_blend);
+    ClassDB::bind_method(D_METHOD("set_region_size", "size"), &ManifoldFractal::set_region_size);
+    ClassDB::bind_method(D_METHOD("get_region_size"), &ManifoldFractal::get_region_size);
+    ClassDB::bind_method(D_METHOD("set_region_threshold", "threshold"), &ManifoldFractal::set_region_threshold);
+    ClassDB::bind_method(D_METHOD("get_region_threshold"), &ManifoldFractal::get_region_threshold);
+    ClassDB::bind_method(D_METHOD("set_region_transition", "transition"), &ManifoldFractal::set_region_transition);
+    ClassDB::bind_method(D_METHOD("get_region_transition"), &ManifoldFractal::get_region_transition);
+    ClassDB::bind_method(D_METHOD("set_region_seed", "seed"), &ManifoldFractal::set_region_seed);
+    ClassDB::bind_method(D_METHOD("get_region_seed"), &ManifoldFractal::get_region_seed);
     ClassDB::bind_method(D_METHOD("set_head", "folds"), &ManifoldFractal::set_head);
     ClassDB::bind_method(D_METHOD("get_head"), &ManifoldFractal::get_head);
     ClassDB::bind_method(D_METHOD("set_loop", "folds"), &ManifoldFractal::set_loop);
@@ -390,10 +423,22 @@ void ManifoldFractal::_bind_methods()
                  "get_iterations");
     // Values mirror mf_combine_op.
     ADD_PROPERTY(PropertyInfo(Variant::INT, "combine", godot::PROPERTY_HINT_ENUM,
-                              "Replace the planet:0,Add to the planet:1,Cut from the planet:2,Intersect the planet:3"),
+                              "Replace the planet:0,Add to the planet:1,Cut from the planet:2,Intersect the planet:3,"
+                              "Morph regions:4"),
                  "set_combine", "get_combine");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "blend", godot::PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"),
                  "set_blend", "get_blend");
+    ADD_GROUP("Regions", "region_");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "region_size", godot::PROPERTY_HINT_RANGE,
+                              "10,10000,1,or_greater,suffix:m"),
+                 "set_region_size", "get_region_size");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "region_threshold", godot::PROPERTY_HINT_RANGE, "-0.5,1.5,0.01"),
+                 "set_region_threshold", "get_region_threshold");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "region_transition", godot::PROPERTY_HINT_RANGE,
+                              "1,1000,1,or_greater,suffix:m"),
+                 "set_region_transition", "get_region_transition");
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "region_seed"), "set_region_seed", "get_region_seed");
+    ADD_GROUP("", "");
     ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "head", godot::PROPERTY_HINT_ARRAY_TYPE, "ManifoldFold"), "set_head",
                  "get_head");
     ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "loop", godot::PROPERTY_HINT_ARRAY_TYPE, "ManifoldFold"), "set_loop",

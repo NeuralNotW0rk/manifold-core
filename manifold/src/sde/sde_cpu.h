@@ -31,6 +31,7 @@ inline float floor(float x) { return std::floor(x); }
 inline float min(float a, float b) { return std::min(a, b); }
 inline float max(float a, float b) { return std::max(a, b); }
 inline float lerp(float a, float b, float t) { return a + (b - a) * t; }
+inline float sqrt(float x) { return std::sqrt(x); }
 
 inline float dot(float3 a, float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 inline float length(float3 v) { return std::sqrt(dot(v, v)); }
@@ -66,6 +67,10 @@ struct SdeFractal {
     uint stepCount;
     uint combine;
     float blend;
+    float regionSize;
+    float regionThreshold;
+    float regionTransition;
+    uint regionSeed;
 };
 inline SdeFractalStep sdeLoadFractalStep(const SdeFractal& fractal, uint index) { return fractal.steps[index]; }
 

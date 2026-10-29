@@ -16,6 +16,10 @@ struct SdeFractal
     uint stepCount;
     uint combine;
     float blend;
+    float regionSize;
+    float regionThreshold;
+    float regionTransition;
+    uint regionSeed;
 };
 
 #include "fractal_generated.h"

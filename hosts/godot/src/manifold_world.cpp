@@ -156,6 +156,11 @@ void ManifoldWorld::update_raymarch_material()
     m.set_shader_parameter("fractal_step_count", static_cast<int64_t>(fractal.step_count));
     m.set_shader_parameter("fractal_combine", static_cast<int64_t>(fp.combine));
     m.set_shader_parameter("fractal_blend", fp.blend);
+    // The shader divides by these, so keep them positive when unused.
+    m.set_shader_parameter("fractal_region_size", fp.region_size > 0.0f ? fp.region_size : 1.0f);
+    m.set_shader_parameter("fractal_region_threshold", fp.region_threshold);
+    m.set_shader_parameter("fractal_region_transition", fp.region_transition > 0.0f ? fp.region_transition : 1.0f);
+    m.set_shader_parameter("fractal_region_seed", static_cast<int64_t>(fp.region_seed));
 }
 
 void ManifoldWorld::specialise_raymarch_shader()
@@ -284,6 +289,7 @@ float ManifoldWorld::outer_radius() const
         fractal.params.bound_radius > 0.0f ? offset.length() + fractal.params.bound_radius : ground;
     switch (fractal.params.combine) {
     case MF_COMBINE_UNION: return std::max(ground, bound) + fractal.params.blend;
+    case MF_COMBINE_MORPH: return std::max(ground, bound);
     case MF_COMBINE_SUBTRACT: return ground;
     case MF_COMBINE_INTERSECT: return std::min(ground, bound);
     default: return bound;

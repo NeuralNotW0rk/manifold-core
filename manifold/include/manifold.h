@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 6u
+#define MF_API_VERSION 7u
 
 typedef struct mf_context mf_context;
 
@@ -133,10 +133,12 @@ typedef struct mf_fold {
  * up to blend / 4, even far from the fractal. Blend suits fractals with
  * accurate estimates (shapes with few folds); keep it 0 otherwise. */
 typedef enum mf_combine_op {
-    MF_COMBINE_REPLACE = 0,  /* the fractal alone */
-    MF_COMBINE_UNION = 1,    /* the planet and the fractal */
-    MF_COMBINE_SUBTRACT = 2, /* the planet with the fractal cut out of it */
-    MF_COMBINE_INTERSECT = 3 /* only where both are */
+    MF_COMBINE_REPLACE = 0,   /* the fractal alone */
+    MF_COMBINE_UNION = 1,     /* the planet and the fractal */
+    MF_COMBINE_SUBTRACT = 2,  /* the planet with the fractal cut out of it */
+    MF_COMBINE_INTERSECT = 3, /* only where both are */
+    MF_COMBINE_MORPH = 4      /* regions of each, from 3D noise (the region_ fields), morphing from one to
+                                 the other across a band; blend is unused */
 } mf_combine_op;
 
 /* Steps [0, head_count) run once, then [head_count, head_count + loop_count)
@@ -152,6 +154,17 @@ typedef struct mf_fractal_params {
     uint32_t loop_count;
     uint32_t combine;    /* mf_combine_op; 0 (replace) when zero-initialised */
     float blend;         /* metres, >= 0; 0 joins sharply */
+    /* MF_COMBINE_MORPH only. Value noise in [0, 1] over space (around the
+     * planet's centre) decides each region: fractal above region_threshold,
+     * planet below. Across the band where it crosses the threshold, the world
+     * morphs between the two; the morph changes no faster than over
+     * region_transition metres, so bands are at least that wide (typically a
+     * few times wider). Inside a band the distance estimate is scaled down
+     * to stay safe, which costs raymarching and mesh-skipping speed there. */
+    float region_size;       /* metres per noise cell, roughly the size of a region; > 0 */
+    float region_threshold;  /* about 0.5 makes half the world fractal; lower for more */
+    float region_transition; /* metres; > 0 */
+    uint32_t region_seed;
 } mf_fractal_params;
 
 /* A step as the shared SDE code reads it: an mf_fold with its parameters
