@@ -64,13 +64,44 @@ SdeCarve sdeLoadCarve(SdeCarveGrid grid, uint index)
 
 #include "res://shared/sde_carve_grid.gdshaderinc"
 
+// The fractal (mf_get_fractal); fractal_step_count 0 draws the planet.
+uniform vec3 fractal_center;
+uniform float fractal_scale = 1.0;
+uniform float fractal_bound_radius;
+uniform float fractal_step_scale = 1.0;
+uniform int fractal_step_count;
+
+struct SdeFractal
+{
+    vec3 center;
+    float scale;
+    float boundRadius;
+    float stepScale;
+    uint stepCount;
+};
+
+#include "res://shared/sde_fractal.gdshaderinc"
+
+// MANIFOLD_FRACTAL_BEGIN
+// ManifoldWorld replaces everything between these markers with the current
+// fractal's steps baked in (mf_fractal_source) whenever the world changes.
+SDE_FN float sdeFractalUnits(SdeFractal fractal, vec3 origin)
+{
+    return 1.0e20;
+}
+// MANIFOLD_FRACTAL_END
+
+#include "res://shared/sde_world.gdshaderinc"
+
 float map(vec3 p)
 {
     SdePlanet planet = SdePlanet(planet_center, planet_radius, planet_amplitude, planet_frequency,
                                  uint(planet_octaves), uint(planet_seed));
     SdeCarveGrid grid = SdeCarveGrid(uint(carve_cell_mask), uint(carve_global_count), uint(carve_listed_count),
                                      carve_add_min, carve_add_max);
-    return sdeApplyCarveGrid(sdePlanet(planet, p), p, grid);
+    SdeFractal fractal = SdeFractal(fractal_center, fractal_scale, fractal_bound_radius, fractal_step_scale,
+                                    uint(fractal_step_count));
+    return sdeApplyCarveGrid(sdeWorld(planet, fractal, p), p, grid);
 }
 
 vec3 sde_normal(vec3 p, float e)

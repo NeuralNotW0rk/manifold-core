@@ -83,7 +83,16 @@ the Godot editor and press Play. `terrain.gdshader` raymarches the planet using
 the shared headers as-is and writes depth, so Godot lights it. Around the
 player, a Surface Nets mesh gives Jolt something to collide with and casts
 shadows. Click to capture the mouse, WASD to walk, Space to jump, left click to
-dig, right click to fill, Esc to release the mouse.
+dig, right click to fill, Esc to release the mouse. ManifoldWorld's `world`
+property (or `-- --world N` on the command line) picks a fractal preset
+instead of the planet, and the shader is rebuilt with that fractal baked in.
+
+Fractals reach shaders in one of two ways (see `manifold/shared/sde_fractal.h`):
+`sde_fractal_interpreter.h` reads the steps from a buffer and runs any fractal
+without recompiling, while `mf_fractal_source` writes the same calls with the
+steps baked in, which GPUs run several times faster. The native host compiles
+that into its shader at run time with Slang's library; Godot sets it as shader
+code.
 
 ## Controls
 
@@ -117,7 +126,6 @@ for an engine-agnostic core, with an engine spike added before ML.
 4. Engine spike: Godot host with mesh collision (Jolt) ✓, the planet raymarched
    from the shared headers ✓, and remeshing on a worker thread ✓
 5. Fractals: folds composed as data after PySpace (`mf_set_fractal`, `sde_fractal.h`),
-   with its demo scenes as presets ✓; specialised shaders, since interpreting the
-   steps on the GPU is several times slower than compiling them in; then hybrids
-   with the planet
+   with its demo scenes as presets ✓; shaders specialised per fractal
+   (`mf_fractal_source`) in the native and Godot hosts ✓; then hybrids with the planet
 6. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

@@ -54,6 +54,7 @@ add_custom_target(manifold_godot_shared_shaders ALL
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MANIFOLD_SHARED_DIR}/sde_terrain.h ${godot_shared_dir}/sde_terrain.gdshaderinc
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MANIFOLD_SHARED_DIR}/sde_carve_grid.h ${godot_shared_dir}/sde_carve_grid.gdshaderinc
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MANIFOLD_SHARED_DIR}/sde_fractal.h ${godot_shared_dir}/sde_fractal.gdshaderinc
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MANIFOLD_SHARED_DIR}/sde_world.h ${godot_shared_dir}/sde_world.gdshaderinc
   VERBATIM
 )
 add_dependencies(manifold_godot manifold_godot_shared_shaders)
@@ -80,15 +81,20 @@ if(MANIFOLD_BUILD_TESTS AND MANIFOLD_GODOT_EXECUTABLE)
   add_test(NAME godot_player_selftest
     COMMAND ${MANIFOLD_GODOT_EXECUTABLE} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR} -- --selftest
   )
-  set_tests_properties(godot_import godot_extension_loads godot_player_selftest PROPERTIES
+  # The same on a fractal world (the tree planet preset).
+  add_test(NAME godot_player_selftest_fractal
+    COMMAND ${MANIFOLD_GODOT_EXECUTABLE} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR} -- --selftest --world 4
+  )
+  set_tests_properties(godot_import godot_extension_loads godot_player_selftest godot_player_selftest_fractal PROPERTIES
     FIXTURES_REQUIRED godot_project
   )
-  set_tests_properties(godot_extension_loads godot_player_selftest PROPERTIES DEPENDS godot_import)
+  set_tests_properties(godot_extension_loads godot_player_selftest godot_player_selftest_fractal PROPERTIES
+    DEPENDS godot_import)
   set_tests_properties(godot_extension_loads PROPERTIES
     PASS_REGULAR_EXPRESSION "Manifold API v[0-9]+ ready"
     FAIL_REGULAR_EXPRESSION "ERROR|Can't open dynamic library"
   )
-  set_tests_properties(godot_player_selftest PROPERTIES
+  set_tests_properties(godot_player_selftest godot_player_selftest_fractal PROPERTIES
     PASS_REGULAR_EXPRESSION "SELFTEST PASS"
     FAIL_REGULAR_EXPRESSION "SELFTEST FAIL|ERROR"
     TIMEOUT 60

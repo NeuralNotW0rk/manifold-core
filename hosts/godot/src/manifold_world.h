@@ -25,8 +25,10 @@ namespace manifold_godot {
 // thread only installs the finished mesh; the first mesh is built in place.
 //
 // With a raymarch_material (terrain.gdshader), that shader draws the whole
-// planet and the mesh only casts shadows; ManifoldWorld keeps the shader's
-// planet uniforms and carve grid textures up to date.
+// world and the mesh only casts shadows; ManifoldWorld keeps the shader's
+// uniforms and carve grid textures up to date. The world is the planet or a
+// fractal preset; for a fractal, ManifoldWorld recompiles the shader with
+// its steps baked in (mf_fractal_source).
 class ManifoldWorld : public godot::Node3D {
     GDCLASS(ManifoldWorld, godot::Node3D)
 
@@ -47,6 +49,10 @@ public:
                    bool add);
     // Distance along the ray to the surface, or -1 on a miss.
     float raycast(const godot::Vector3& from, const godot::Vector3& direction, float max_distance) const;
+    // The world: -1 for the planet, else an mf_fractal_preset_id sized to the
+    // planet. Changing it clears the carves and rebuilds the mesh.
+    void set_world(int world);
+    int get_world() const { return world_; }
     // The surface point straight out from the planet centre along `direction`.
     godot::Vector3 surface_point(const godot::Vector3& direction) const;
     // Away from the planet centre: the way to point gravity.
@@ -92,7 +98,9 @@ private:
     void collect_finished_job(bool wait);
 
     void update_raymarch_material();
+    void specialise_raymarch_shader();
     godot::Vector3 planet_center() const;
+    float outer_radius() const; // all the ground lies within this of the centre
 
     mf_context* context_ = nullptr;
 
@@ -101,6 +109,8 @@ private:
     int cells_ = 64;
     godot::Ref<godot::Material> material_;
     godot::Ref<godot::ShaderMaterial> raymarch_material_;
+    godot::String raymarch_template_; // the material's shader code before specialising
+    int world_ = -1;
 
     godot::MeshInstance3D* mesh_instance_ = nullptr;
     godot::StaticBody3D* body_ = nullptr;

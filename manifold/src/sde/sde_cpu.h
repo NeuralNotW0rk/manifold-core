@@ -68,6 +68,8 @@ struct SdeFractal {
 inline SdeFractalStep sdeLoadFractalStep(const SdeFractal& fractal, uint index) { return fractal.steps[index]; }
 
 #include "sde_fractal.h"
+#include "sde_fractal_interpreter.h"
+#include "sde_world.h"
 #undef SDE_FN
 
 } // namespace manifold::sde

@@ -351,18 +351,30 @@ void Renderer::destroySwapchainResources()
 
 void Renderer::createPipeline(const std::filesystem::path& spirvPath)
 {
-    const std::vector<uint32_t> code = readSpirv(spirvPath);
-    VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    moduleInfo.codeSize = code.size() * sizeof(uint32_t);
-    moduleInfo.pCode = code.data();
-    VkShaderModule module;
-    VK_CHECK(vkCreateShaderModule(device_, &moduleInfo, nullptr, &module));
-
+    defaultSpirv_ = readSpirv(spirvPath);
     VkPushConstantRange pushRange{kPushConstantStages, 0, sizeof(VkDeviceAddress)}; // &FrameConstants
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges = &pushRange;
     VK_CHECK(vkCreatePipelineLayout(device_, &layoutInfo, nullptr, &pipelineLayout_));
+    pipeline_ = buildPipeline(defaultSpirv_);
+}
+
+void Renderer::setShader(const std::vector<uint32_t>* spirv)
+{
+    const VkPipeline pipeline = buildPipeline(spirv ? *spirv : defaultSpirv_);
+    VK_CHECK(vkDeviceWaitIdle(device_)); // frames in flight may still use the old one
+    vkDestroyPipeline(device_, pipeline_, nullptr);
+    pipeline_ = pipeline;
+}
+
+VkPipeline Renderer::buildPipeline(const std::vector<uint32_t>& code)
+{
+    VkShaderModuleCreateInfo moduleInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    moduleInfo.codeSize = code.size() * sizeof(uint32_t);
+    moduleInfo.pCode = code.data();
+    VkShaderModule module;
+    VK_CHECK(vkCreateShaderModule(device_, &moduleInfo, nullptr, &module));
 
     VkPipelineShaderStageCreateInfo stages[2]{};
     stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
@@ -418,9 +430,11 @@ void Renderer::createPipeline(const std::filesystem::path& spirvPath)
     info.pColorBlendState = &blend;
     info.pDynamicState = &dynamic;
     info.layout = pipelineLayout_;
-    const VkResult result = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline_);
+    VkPipeline pipeline = VK_NULL_HANDLE;
+    const VkResult result = vkCreateGraphicsPipelines(device_, VK_NULL_HANDLE, 1, &info, nullptr, &pipeline);
     vkDestroyShaderModule(device_, module, nullptr);
     check(result, "vkCreateGraphicsPipelines");
+    return pipeline;
 }
 
 void Renderer::createFrames()

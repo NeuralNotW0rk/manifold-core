@@ -196,6 +196,15 @@ MF_API mf_result mf_set_fractal(mf_context* ctx, const mf_fractal_params* params
                                 uint32_t count);
 /* The pointers are valid until the next mf_set_fractal. */
 MF_API mf_result mf_get_fractal(const mf_context* ctx, mf_fractal_view* out_view);
+/* Writes shader source for the current fractal: sdeFractalUnits from
+ * manifold/shared/sde_fractal.h with the steps baked in, which runs several
+ * times faster on GPUs than sde_fractal_interpreter.h. Include it after
+ * sde_fractal.h and before sde_world.h, and regenerate and recompile after
+ * every mf_set_fractal. Without a fractal it is a stub sde_world.h never
+ * calls. The text is NUL-terminated; *out_length excludes the NUL. If
+ * capacity is under *out_length + 1, writes nothing and returns
+ * MF_ERROR_CAPACITY; out_text may be NULL when capacity is 0. */
+MF_API mf_result mf_fractal_source(const mf_context* ctx, char* out_text, uint32_t capacity, uint32_t* out_length);
 /* Fills in a preset scaled to fit within radius metres of center. Writes up
  * to capacity steps; *out_count is the number the preset needs, and
  * MF_ERROR_CAPACITY means capacity was too small. */

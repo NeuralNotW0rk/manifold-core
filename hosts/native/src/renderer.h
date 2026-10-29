@@ -25,6 +25,10 @@ public:
     // The renderer copies the grid and fractal, so they may change after this returns.
     void drawFrame(const FrameConstants& constants, const mf_carve_grid& carveGrid, const mf_fractal_view& fractal);
 
+    // Swaps in a raymarch shader compiled at run time (SPIR-V with vsMain and
+    // fsMain, laid out like the build's), or the build's own when null.
+    void setShader(const std::vector<uint32_t>* spirv);
+
     float aspect() const;
     const char* deviceName() const { return deviceName_.data(); }
 
@@ -62,6 +66,7 @@ private:
     bool recreateSwapchain();
     void destroySwapchainResources();
     void createPipeline(const std::filesystem::path& spirvPath);
+    VkPipeline buildPipeline(const std::vector<uint32_t>& spirv);
     void createFrames();
     VkDeviceAddress upload(UploadBuffer& b, const void* data, VkDeviceSize bytes);
     void createUploadBuffer(UploadBuffer& b, VkDeviceSize capacity);
@@ -90,6 +95,7 @@ private:
 
     VkPipelineLayout pipelineLayout_ = VK_NULL_HANDLE;
     VkPipeline pipeline_ = VK_NULL_HANDLE;
+    std::vector<uint32_t> defaultSpirv_;
 
     std::array<Frame, kFramesInFlight> frames_{};
     uint32_t frameIndex_ = 0;

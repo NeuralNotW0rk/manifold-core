@@ -30,6 +30,15 @@ struct SdeFractal
 SdeFractalStep sdeLoadFractalStep(SdeFractal fractal, uint index) { return fractal.steps[index]; }
 
 #include "sde_fractal.h"
+// The build compiles the interpreter, which runs any fractal. When the world
+// changes, the host recompiles with the fractal baked in (mf_fractal_source,
+// written to fractal_generated.h), which runs several times faster.
+#ifdef MANIFOLD_FRACTAL_GENERATED
+#include "fractal_generated.h"
+#else
+#include "sde_fractal_interpreter.h"
+#endif
+#include "sde_world.h"
 
 // Must match FrameConstants in hosts/native/src/frame_constants.h.
 struct FrameConstants

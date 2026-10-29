@@ -40,6 +40,8 @@ struct SdeFractal
 SdeFractalStep sdeLoadFractalStep(SdeFractal fractal, uint index) { return gFractalSteps[index]; }
 
 #include "sde_fractal.h"
+#include "sde_fractal_interpreter.h"
+#include "sde_world.h"
 
 struct Params
 {

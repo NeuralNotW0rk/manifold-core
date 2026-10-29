@@ -5,7 +5,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <map>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -935,6 +938,17 @@ mf_fold makeFold(mf_fold_op op, Vec3 v = {0.0f, 0.0f, 0.0f}, float k = 0.0f)
     return f;
 }
 
+std::string fractalSource(const mf_context* ctx)
+{
+    uint32_t length = 0;
+    mf_fractal_source(ctx, nullptr, 0, &length);
+    std::string text(length + 1, '\0');
+    if (mf_fractal_source(ctx, text.data(), length + 1, &length) != MF_OK)
+        return {};
+    text.resize(length);
+    return text;
+}
+
 bool near(float a, float b)
 {
     return std::fabs(a - b) < 1e-3f * std::max(1.0f, std::fabs(b));
@@ -1118,10 +1132,58 @@ void testFractals(mf_context* ctx)
     mf_destroy(clone);
     mf_carve_clear(ctx);
 
+    // Generated source bakes the prepared steps into calls, looping like the
+    // interpreter. (CTest compiles it for every preset and shader target.)
+    std::string source = fractalSource(ctx);
+    EXPECT(source.find("for (uint n = 0u; n < 16u; n++)") != std::string::npos);
+    EXPECT(source.find("z = sdeFoldBox(z, float3(1.0f, 1.0f, 1.0f));") != std::string::npos);
+    EXPECT(source.find("z = sdeFoldSphere(z, 0.49999997f, 1.0f);") != std::string::npos); // sqrt(0.5) squared
+    EXPECT(source.find("z = sdeFoldScaleOrigin(z, 2.0f, origin);") != std::string::npos);
+    EXPECT(source.find("z = sdeShapeBox(z, float3(0.0f, 0.0f, 0.0f), float3(6.0f, 6.0f, 6.0f));")
+           != std::string::npos);
+    uint32_t length = 0;
+    char tiny[8] = "intact";
+    EXPECT(mf_fractal_source(ctx, tiny, sizeof(tiny), &length) == MF_ERROR_CAPACITY);
+    EXPECT(length == source.size() && std::string(tiny) == "intact");
+    EXPECT(mf_fractal_source(ctx, nullptr, 0, &length) == MF_ERROR_CAPACITY);
+    EXPECT(mf_fractal_source(ctx, nullptr, 0, nullptr) == MF_ERROR_INVALID_ARGUMENT);
+
     // Zero steps go back to the planet.
     EXPECT(mf_set_fractal(ctx, nullptr, nullptr, 0) == MF_OK);
     EXPECT(sde(ctx, planetProbe) == planetValue);
     EXPECT(mf_get_fractal(ctx, &view) == MF_OK && view.step_count == 0);
+    EXPECT(fractalSource(ctx).find("return 1.0e20f;") != std::string::npos);
+}
+
+// For CTest: writes mf_fractal_source's output for the planet and every
+// preset to dir/<world>/fractal_generated.h, where <world> is "planet" or the
+// preset id.
+bool writeFractalSources(const char* dir)
+{
+    mf_context* ctx = nullptr;
+    if (mf_create(nullptr, &ctx) != MF_OK)
+        return false;
+    bool ok = true;
+    for (int world = -1; world < static_cast<int>(MF_FRACTAL_PRESET_COUNT); ++world) {
+        if (world >= 0) {
+            mf_fractal_params params;
+            mf_fold steps[MF_MAX_FRACTAL_STEPS];
+            uint32_t count = 0;
+            const float center[3] = {0.0f, 0.0f, 0.0f};
+            ok = ok && mf_fractal_preset(static_cast<uint32_t>(world), center, 1000.0f, &params, steps,
+                                         MF_MAX_FRACTAL_STEPS, &count) == MF_OK
+              && mf_set_fractal(ctx, &params, steps, count) == MF_OK;
+        }
+        const std::filesystem::path out =
+            std::filesystem::path(dir) / (world < 0 ? std::string("planet") : std::to_string(world));
+        std::error_code error;
+        std::filesystem::create_directories(out, error);
+        std::ofstream file(out / "fractal_generated.h", std::ios::binary);
+        file << fractalSource(ctx);
+        ok = ok && !error && file.good();
+    }
+    mf_destroy(ctx);
+    return ok;
 }
 
 void testParams(mf_context* ctx)
@@ -1154,9 +1216,11 @@ void testParams(mf_context* ctx)
 
 } // namespace
 
-int main()
+int main(int argc, char** argv)
 {
     std::setvbuf(stdout, nullptr, _IONBF, 0); // keep failures printed before a crash
+    if (argc == 3 && std::string(argv[1]) == "--write-fractal-sources")
+        return writeFractalSources(argv[2]) ? 0 : 1;
     EXPECT(mf_api_version() == MF_API_VERSION);
     EXPECT(mf_c_abi_check() == MF_API_VERSION);
 

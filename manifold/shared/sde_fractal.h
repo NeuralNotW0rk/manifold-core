@@ -5,16 +5,18 @@
 // can be divided back down. Mirror folds and rotations are isometries and
 // leave w alone; scales and the sphere fold multiply it.
 //
-// Like the carve grid, this file never touches memory. Before including it,
-// the host defines:
+// This file holds one function per step. A fractal's steps run in one of
+// two ways, both defining
 //
-//   struct SdeFractal { ...; float3 center; float scale; float boundRadius; float stepScale;
-//                       uint iterations; uint headCount; uint loopCount; uint stepCount; };
-//   SdeFractalStep sdeLoadFractalStep(SdeFractal fractal, uint index); // index < stepCount
+//   float sdeFractalUnits(SdeFractal fractal, float3 origin);  // distance in fractal units
 //
-// (SdeFractalStep lives in sde_terrain.h so the loader can be written first.)
-//
-// with the data from mf_get_fractal (stepCount 0 means the world is the planet).
+// for sde_world.h to use:
+//   - sde_fractal_interpreter.h reads the steps from a buffer at run time.
+//     Any fractal works without recompiling, but deciding which op to run
+//     costs several times the folding itself on the GPU.
+//   - mf_fractal_source writes the same calls out with the steps baked in.
+//     Shader compilers then drop the dispatch entirely; recompile whenever
+//     the fractal changes.
 #ifndef SDE_FRACTAL_H
 #define SDE_FRACTAL_H
 
@@ -35,10 +37,6 @@ SDE_CONST uint kSdeShapeSphere = 64u;
 SDE_CONST uint kSdeShapeBox = 65u;
 SDE_CONST uint kSdeShapeTetrahedron = 66u;
 
-// Rays outside the bound sphere by more than this fraction of its radius
-// take the distance to it and skip the iterations.
-SDE_CONST float kSdeFractalBoundSkip = 0.01f;
-
 // The point being folded, its scale factor and the nearest shape so far.
 struct SdeFoldState
 {
@@ -46,6 +44,118 @@ struct SdeFoldState
     float w;
     float d;
 };
+
+SDE_FN SdeFoldState sdeFoldStart(float3 origin)
+{
+    SdeFoldState z;
+    z.p = origin;
+    z.w = 1.0f;
+    z.d = 1.0e20f;
+    return z;
+}
+
+// p = |p - c| + c, per axis.
+SDE_FN SdeFoldState sdeFoldAbs(SdeFoldState z, float3 c)
+{
+    z.p = float3(abs(z.p.x - c.x) + c.x, abs(z.p.y - c.y) + c.y, abs(z.p.z - c.z) + c.z);
+    return z;
+}
+
+// Mirrors across the plane dot(p, n) = d onto its +n side; n is unit length.
+SDE_FN SdeFoldState sdeFoldPlane(SdeFoldState z, float3 n, float d)
+{
+    z.p = z.p - n * (2.0f * min(0.0f, dot(z.p, n) - d));
+    return z;
+}
+
+// Reflects each axis back inside [-r, r].
+SDE_FN SdeFoldState sdeFoldBox(SdeFoldState z, float3 r)
+{
+    z.p = float3(2.0f * max(min(z.p.x, r.x), -r.x) - z.p.x, 2.0f * max(min(z.p.y, r.y), -r.y) - z.p.y,
+                 2.0f * max(min(z.p.z, r.z), -r.z) - z.p.z);
+    return z;
+}
+
+// Takes the minimum and fixed radii squared.
+SDE_FN SdeFoldState sdeFoldSphere(SdeFoldState z, float minRadius2, float fixedRadius2)
+{
+    float f = max(fixedRadius2 / max(minRadius2, dot(z.p, z.p)), 1.0f);
+    z.p = z.p * f;
+    z.w = z.w * f;
+    return z;
+}
+
+// Sorts p so x >= y >= z.
+SDE_FN SdeFoldState sdeFoldMenger(SdeFoldState z)
+{
+    float x = z.p.x;
+    float y = z.p.y;
+    float zz = z.p.z;
+    float a = min(x - y, 0.0f);
+    x -= a;
+    y += a;
+    a = min(x - zz, 0.0f);
+    x -= a;
+    zz += a;
+    a = min(y - zz, 0.0f);
+    y -= a;
+    zz += a;
+    z.p = float3(x, y, zz);
+    return z;
+}
+
+// Mirrors across the planes x + y = 0, x + z = 0 and y + z = 0.
+SDE_FN SdeFoldState sdeFoldSierpinski(SdeFoldState z)
+{
+    float x = z.p.x;
+    float y = z.p.y;
+    float zz = z.p.z;
+    float a = min(x + y, 0.0f);
+    x -= a;
+    y -= a;
+    a = min(x + zz, 0.0f);
+    x -= a;
+    zz -= a;
+    a = min(y + zz, 0.0f);
+    y -= a;
+    zz -= a;
+    z.p = float3(x, y, zz);
+    return z;
+}
+
+SDE_FN SdeFoldState sdeFoldScaleTranslate(SdeFoldState z, float s, float3 t)
+{
+    z.p = z.p * s + t;
+    z.w = z.w * abs(s);
+    return z;
+}
+
+// The Mandelbox step: adds back the point being evaluated.
+SDE_FN SdeFoldState sdeFoldScaleOrigin(SdeFoldState z, float s, float3 origin)
+{
+    z.p = z.p * s + origin;
+    z.w = z.w * abs(s) + 1.0f;
+    return z;
+}
+
+// Rotations take the sine and cosine of the angle.
+SDE_FN SdeFoldState sdeFoldRotateX(SdeFoldState z, float s, float c)
+{
+    z.p = float3(z.p.x, c * z.p.y + s * z.p.z, c * z.p.z - s * z.p.y);
+    return z;
+}
+
+SDE_FN SdeFoldState sdeFoldRotateY(SdeFoldState z, float s, float c)
+{
+    z.p = float3(c * z.p.x - s * z.p.z, z.p.y, c * z.p.z + s * z.p.x);
+    return z;
+}
+
+SDE_FN SdeFoldState sdeFoldRotateZ(SdeFoldState z, float s, float c)
+{
+    z.p = float3(c * z.p.x + s * z.p.y, c * z.p.y - s * z.p.x, z.p.z);
+    return z;
+}
 
 SDE_FN float sdeFoldRepeatAxis(float x, float period)
 {
@@ -55,151 +165,72 @@ SDE_FN float sdeFoldRepeatAxis(float x, float period)
     return abs(y - period * floor(y / period) - 0.5f * period);
 }
 
-SDE_FN float sdeShapeDistance(float3 p, SdeFractalStep s)
+// Folds each axis with a positive period into one cell; 0 leaves it alone.
+SDE_FN SdeFoldState sdeFoldRepeat(SdeFoldState z, float3 period)
 {
-    float3 q = p - s.v;
-    if (s.op == kSdeShapeSphere)
-        return length(q) - s.k;
-    if (s.op == kSdeShapeBox)
-    {
-        float ax = abs(q.x) - s.u.x;
-        float ay = abs(q.y) - s.u.y;
-        float az = abs(q.z) - s.u.z;
-        float outside = length(float3(max(ax, 0.0f), max(ay, 0.0f), max(az, 0.0f)));
-        return min(max(max(ax, ay), az), 0.0f) + outside;
-    }
-    // Tetrahedron: the four face planes, scaled to true distance.
-    float md = max(max(-q.x - q.y - q.z, q.x + q.y - q.z), max(-q.x + q.y + q.z, q.x - q.y + q.z));
-    return (md - s.k) * 0.57735027f;
+    z.p = float3(sdeFoldRepeatAxis(z.p.x, period.x), sdeFoldRepeatAxis(z.p.y, period.y),
+                 sdeFoldRepeatAxis(z.p.z, period.z));
+    return z;
 }
 
-// Applies one step. origin is the evaluated point in fractal units, which
-// the Mandelbox's scale-origin step adds back each iteration.
+SDE_FN SdeFoldState sdeShapeSphere(SdeFoldState z, float3 center, float radius)
+{
+    z.d = min(z.d, (length(z.p - center) - radius) / z.w);
+    return z;
+}
+
+SDE_FN SdeFoldState sdeShapeBox(SdeFoldState z, float3 center, float3 extent)
+{
+    float ax = abs(z.p.x - center.x) - extent.x;
+    float ay = abs(z.p.y - center.y) - extent.y;
+    float az = abs(z.p.z - center.z) - extent.z;
+    float outside = length(float3(max(ax, 0.0f), max(ay, 0.0f), max(az, 0.0f)));
+    z.d = min(z.d, (min(max(max(ax, ay), az), 0.0f) + outside) / z.w);
+    return z;
+}
+
+// The four face planes, scaled to true distance.
+SDE_FN SdeFoldState sdeShapeTetrahedron(SdeFoldState z, float3 center, float radius)
+{
+    float3 q = z.p - center;
+    float md = max(max(-q.x - q.y - q.z, q.x + q.y - q.z), max(-q.x + q.y + q.z, q.x - q.y + q.z));
+    z.d = min(z.d, (md - radius) * 0.57735027f / z.w);
+    return z;
+}
+
+// Applies a prepared step (see SdeFractalStep in sde_terrain.h).
 SDE_FN SdeFoldState sdeFractalStep(SdeFoldState z, SdeFractalStep s, float3 origin)
 {
     uint op = s.op;
     if (op == kSdeFoldBox)
-    {
-        z.p = float3(2.0f * max(min(z.p.x, s.v.x), -s.v.x) - z.p.x,
-                     2.0f * max(min(z.p.y, s.v.y), -s.v.y) - z.p.y,
-                     2.0f * max(min(z.p.z, s.v.z), -s.v.z) - z.p.z);
-    }
-    else if (op == kSdeFoldSphere)
-    {
-        // u.x and u.y are the minimum and fixed radii, squared.
-        float f = max(s.u.y / max(s.u.x, dot(z.p, z.p)), 1.0f);
-        z.p = z.p * f;
-        z.w = z.w * f;
-    }
-    else if (op == kSdeFoldScaleOrigin)
-    {
-        z.p = z.p * s.k + origin;
-        z.w = z.w * abs(s.k) + 1.0f;
-    }
-    else if (op == kSdeFoldScaleTranslate)
-    {
-        z.p = z.p * s.k + s.v;
-        z.w = z.w * abs(s.k);
-    }
-    else if (op == kSdeFoldAbs)
-    {
-        z.p = float3(abs(z.p.x - s.v.x) + s.v.x, abs(z.p.y - s.v.y) + s.v.y, abs(z.p.z - s.v.z) + s.v.z);
-    }
-    else if (op == kSdeFoldMenger)
-    {
-        float x = z.p.x;
-        float y = z.p.y;
-        float zz = z.p.z;
-        float a = min(x - y, 0.0f);
-        x -= a;
-        y += a;
-        a = min(x - zz, 0.0f);
-        x -= a;
-        zz += a;
-        a = min(y - zz, 0.0f);
-        y -= a;
-        zz += a;
-        z.p = float3(x, y, zz);
-    }
-    else if (op == kSdeFoldSierpinski)
-    {
-        float x = z.p.x;
-        float y = z.p.y;
-        float zz = z.p.z;
-        float a = min(x + y, 0.0f);
-        x -= a;
-        y -= a;
-        a = min(x + zz, 0.0f);
-        x -= a;
-        zz -= a;
-        a = min(y + zz, 0.0f);
-        y -= a;
-        zz -= a;
-        z.p = float3(x, y, zz);
-    }
-    else if (op == kSdeFoldPlane)
-    {
-        z.p = z.p - s.v * (2.0f * min(0.0f, dot(z.p, s.v) - s.k));
-    }
-    else if (op == kSdeFoldRotateX)
-    {
-        // u.x and u.y are the sine and cosine of the angle.
-        z.p = float3(z.p.x, s.u.y * z.p.y + s.u.x * z.p.z, s.u.y * z.p.z - s.u.x * z.p.y);
-    }
-    else if (op == kSdeFoldRotateY)
-    {
-        z.p = float3(s.u.y * z.p.x - s.u.x * z.p.z, z.p.y, s.u.y * z.p.z + s.u.x * z.p.x);
-    }
-    else if (op == kSdeFoldRotateZ)
-    {
-        z.p = float3(s.u.y * z.p.x + s.u.x * z.p.y, s.u.y * z.p.y - s.u.x * z.p.x, z.p.z);
-    }
-    else if (op == kSdeFoldRepeat)
-    {
-        z.p = float3(sdeFoldRepeatAxis(z.p.x, s.v.x), sdeFoldRepeatAxis(z.p.y, s.v.y),
-                     sdeFoldRepeatAxis(z.p.z, s.v.z));
-    }
-    else
-    {
-        z.d = min(z.d, sdeShapeDistance(z.p, s) / z.w);
-    }
-    return z;
-}
-
-// Distance estimate to the fractal, in metres.
-SDE_FN float sdeFractal(SdeFractal fractal, float3 p)
-{
-    float3 rel = p - fractal.center;
-    float toBound = length(rel) - fractal.boundRadius;
-    if (fractal.boundRadius > 0.0f && toBound > kSdeFractalBoundSkip * fractal.boundRadius)
-        return toBound; // the fractal lies inside the bound, so it's at least this far
-
-    float3 origin = rel * (1.0f / fractal.scale);
-    SdeFoldState z;
-    z.p = origin;
-    z.w = 1.0f;
-    z.d = 1.0e20f;
-    uint loopEnd = fractal.headCount + fractal.loopCount;
-    for (uint i = 0u; i < fractal.headCount; i++)
-        z = sdeFractalStep(z, sdeLoadFractalStep(fractal, i), origin);
-    for (uint n = 0u; n < fractal.iterations; n++)
-        for (uint j = fractal.headCount; j < loopEnd; j++)
-            z = sdeFractalStep(z, sdeLoadFractalStep(fractal, j), origin);
-    for (uint t = loopEnd; t < fractal.stepCount; t++)
-        z = sdeFractalStep(z, sdeLoadFractalStep(fractal, t), origin);
-
-    float d = z.d * fractal.scale * fractal.stepScale;
-    if (fractal.boundRadius > 0.0f)
-        d = max(d, toBound);
-    return d;
-}
-
-// The world before carves: the fractal when one is set, else the planet.
-SDE_FN float sdeWorld(SdePlanet planet, SdeFractal fractal, float3 p)
-{
-    if (fractal.stepCount > 0u)
-        return sdeFractal(fractal, p);
-    return sdePlanet(planet, p);
+        return sdeFoldBox(z, s.v);
+    if (op == kSdeFoldSphere)
+        return sdeFoldSphere(z, s.u.x, s.u.y);
+    if (op == kSdeFoldScaleOrigin)
+        return sdeFoldScaleOrigin(z, s.k, origin);
+    if (op == kSdeFoldScaleTranslate)
+        return sdeFoldScaleTranslate(z, s.k, s.v);
+    if (op == kSdeFoldAbs)
+        return sdeFoldAbs(z, s.v);
+    if (op == kSdeFoldMenger)
+        return sdeFoldMenger(z);
+    if (op == kSdeFoldSierpinski)
+        return sdeFoldSierpinski(z);
+    if (op == kSdeFoldPlane)
+        return sdeFoldPlane(z, s.v, s.k);
+    if (op == kSdeFoldRotateX)
+        return sdeFoldRotateX(z, s.u.x, s.u.y);
+    if (op == kSdeFoldRotateY)
+        return sdeFoldRotateY(z, s.u.x, s.u.y);
+    if (op == kSdeFoldRotateZ)
+        return sdeFoldRotateZ(z, s.u.x, s.u.y);
+    if (op == kSdeFoldRepeat)
+        return sdeFoldRepeat(z, s.v);
+    if (op == kSdeShapeSphere)
+        return sdeShapeSphere(z, s.v, s.k);
+    if (op == kSdeShapeBox)
+        return sdeShapeBox(z, s.v, s.u);
+    return sdeShapeTetrahedron(z, s.v, s.k);
 }
 
 #endif // SDE_FRACTAL_H

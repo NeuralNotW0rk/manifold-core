@@ -2,6 +2,7 @@
 // It only reaches Manifold through manifold.h, like any other host would.
 #include "frame_constants.h"
 #include "renderer.h"
+#include "shader_compiler.h"
 
 #include <manifold.h>
 
@@ -18,6 +19,8 @@
 #include <iterator>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -152,8 +155,38 @@ constexpr const char* kWorldNames[] = {"planet", "Mandelbox", "Menger sponge", "
                                        "mausoleum", "tree planet", "snow stadium", "butterweed hills"};
 static_assert(std::size(kWorldNames) == MF_FRACTAL_PRESET_COUNT + 1);
 
+// Draws the current fractal with its steps baked into the shader, falling
+// back to the build's interpreting shader if there's no fractal or no
+// compiler, or the compile fails.
+void specialiseShader(Renderer& renderer, ShaderCompiler* compiler, const mf_context* manifold)
+{
+    mf_fractal_view fractal;
+    mf_get_fractal(manifold, &fractal);
+    if (fractal.step_count == 0 || !compiler) {
+        renderer.setShader(nullptr);
+        return;
+    }
+    uint32_t length = 0;
+    mf_fractal_source(manifold, nullptr, 0, &length);
+    std::string source(length + 1, '\0');
+    mf_fractal_source(manifold, source.data(), length + 1, &length);
+    source.resize(length);
+
+    const Uint64 start = SDL_GetTicksNS();
+    std::string errors;
+    const std::vector<uint32_t> spirv = compiler->compileRaymarch(source, errors);
+    if (spirv.empty()) {
+        SDL_Log("shader specialisation failed, interpreting the fractal instead:\n%s", errors.c_str());
+        renderer.setShader(nullptr);
+        return;
+    }
+    renderer.setShader(&spirv);
+    SDL_Log("fractal compiled into the shader in %.0f ms", static_cast<double>(SDL_GetTicksNS() - start) * 1e-6);
+}
+
 // Switches the world, clears the carves and respawns the camera on it.
-void setWorld(int world, Camera& cam, mf_context* manifold, const mf_planet_params& planet)
+void setWorld(int world, Camera& cam, mf_context* manifold, const mf_planet_params& planet, Renderer& renderer,
+              ShaderCompiler* compiler)
 {
     mf_carve_clear(manifold);
     float outer = planet.radius + planet.amplitude;
@@ -170,6 +203,7 @@ void setWorld(int world, Camera& cam, mf_context* manifold, const mf_planet_para
     }
     spawn(cam, manifold, planet, outer);
     SDL_Log("world: %s", kWorldNames[world + 1]);
+    specialiseShader(renderer, compiler, manifold);
 }
 
 void move(Camera& cam, float dt)
@@ -214,9 +248,17 @@ int run(int startWorld)
     mf_planet_params planet;
     mf_get_planet_params(manifold, &planet);
 
+    // Without Slang the build's shader still draws every world, just slower.
+    std::unique_ptr<ShaderCompiler> compiler;
+    try {
+        compiler = std::make_unique<ShaderCompiler>();
+    } catch (const std::exception& e) {
+        SDL_Log("no shader compiler (%s); fractals will be interpreted", e.what());
+    }
+
     Camera cam;
     int world = startWorld;
-    setWorld(world, cam, manifold, planet);
+    setWorld(world, cam, manifold, planet, renderer, compiler.get());
 
     const Uint64 start = SDL_GetTicksNS();
     Uint64 last = start;
@@ -272,7 +314,7 @@ int run(int startWorld)
                 } else if (e.key.scancode == SDL_SCANCODE_F) {
                     // Next world: the planet, then each fractal preset.
                     world = (world + 2) % (MF_FRACTAL_PRESET_COUNT + 1) - 1;
-                    setWorld(world, cam, manifold, planet);
+                    setWorld(world, cam, manifold, planet, renderer, compiler.get());
                 } else if (e.key.scancode == SDL_SCANCODE_C) {
                     mf_carve_clear(manifold);
                     SDL_Log("carves cleared");

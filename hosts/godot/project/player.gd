@@ -8,6 +8,7 @@ extends CharacterBody3D
 ## Run with `-- --selftest` to check headless that the player lands on the
 ## mesh, falls into a hole carved beneath it, and that a mound filled in
 ## beside it reaches the collision mesh; prints SELFTEST PASS/FAIL.
+## Add `--world N` to start on a fractal preset (see ManifoldWorld.world).
 
 @export var world_path: NodePath
 @export var walk_speed := 6.0
@@ -28,7 +29,12 @@ var _mound_before := 0.0
 
 
 func _ready() -> void:
-	var ground: Vector3 = world.surface_point(Vector3.UP)
+	var args := OS.get_cmdline_user_args()
+	var world_arg := args.find("--world")
+	if world_arg >= 0 and world_arg + 1 < args.size():
+		world.world = int(args[world_arg + 1])
+	# Just off the axis, which fractals often only graze.
+	var ground: Vector3 = world.surface_point(Vector3(0.05, 1.0, 0.03))
 	global_position = ground + world.up_at(ground) * 2.0
 	world.update_region(global_position)
 	if not _selftest:
