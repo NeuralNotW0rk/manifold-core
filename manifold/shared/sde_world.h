@@ -14,18 +14,41 @@
 // take the distance to it and skip the iterations.
 SDE_CONST float kSdeFractalBoundSkip = 0.01f;
 
-// Distance estimate to the fractal, in metres.
-SDE_FN float sdeFractal(SdeFractal fractal, float3 p)
+// sdeFractal in pieces, for CPU code that runs sdeFractalUnits on batches of
+// points: the distance to the bound sphere, how far out a point must be for
+// that to be the answer, the point in fractal units, and the final distance.
+SDE_FN float sdeFractalToBound(SdeFractal fractal, float3 p)
 {
-    float3 rel = p - fractal.center;
-    float toBound = length(rel) - fractal.boundRadius;
-    if (fractal.boundRadius > 0.0f && toBound > kSdeFractalBoundSkip * fractal.boundRadius)
-        return toBound; // the fractal lies inside the bound, so it's at least this far
+    return length(p - fractal.center) - fractal.boundRadius;
+}
 
-    float d = sdeFractalUnits(fractal, rel * (1.0f / fractal.scale)) * fractal.scale * fractal.stepScale;
+SDE_FN float sdeFractalSkipDistance(SdeFractal fractal)
+{
+    if (fractal.boundRadius > 0.0f)
+        return kSdeFractalBoundSkip * fractal.boundRadius;
+    return 1.0e20f;
+}
+
+SDE_FN float3 sdeFractalLocal(SdeFractal fractal, float3 p)
+{
+    return (p - fractal.center) * (1.0f / fractal.scale);
+}
+
+SDE_FN float sdeFractalMetres(SdeFractal fractal, float units, float toBound)
+{
+    float d = units * fractal.scale * fractal.stepScale;
     if (fractal.boundRadius > 0.0f)
         d = max(d, toBound);
     return d;
+}
+
+// Distance estimate to the fractal, in metres.
+SDE_FN float sdeFractal(SdeFractal fractal, float3 p)
+{
+    float toBound = sdeFractalToBound(fractal, p);
+    if (toBound > sdeFractalSkipDistance(fractal))
+        return toBound; // the fractal lies inside the bound, so it's at least this far
+    return sdeFractalMetres(fractal, sdeFractalUnits(fractal, sdeFractalLocal(fractal, p)), toBound);
 }
 
 SDE_FN float sdeWorld(SdePlanet planet, SdeFractal fractal, float3 p)

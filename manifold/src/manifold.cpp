@@ -469,6 +469,46 @@ float evalSde(const mf_context& ctx, float3 p)
     return sdeApplyCarveGrid(evalWorld(ctx, p), p, ctx.grid.view());
 }
 
+// evalSde for count points, with identical results. Fractals run through
+// sdeFractalUnitsBatch, so evaluate as many points per call as you can.
+void evalSdeBatch(const mf_context& ctx, const float3* p, size_t count, float* out)
+{
+    using namespace manifold::sde;
+    const SdeCarveGrid grid = ctx.grid.view();
+    if (ctx.fractal.steps.empty()) {
+        for (size_t i = 0; i < count; ++i)
+            out[i] = sdeApplyCarveGrid(sdePlanet(ctx.planet, p[i]), p[i], grid);
+        return;
+    }
+
+    // sdeFractal, with the points inside the bound gathered into batches.
+    const SdeFractal fractal = ctx.fractal.view();
+    const float skip = sdeFractalSkipDistance(fractal);
+    size_t index[kSdeFractalBatch];
+    float3 local[kSdeFractalBatch];
+    float units[kSdeFractalBatch];
+    uint32_t n = 0;
+    const auto flush = [&] {
+        sdeFractalUnitsBatch(fractal, local, n, units);
+        for (uint32_t j = 0; j < n; ++j)
+            out[index[j]] = sdeFractalMetres(fractal, units[j], out[index[j]]);
+        n = 0;
+    };
+    for (size_t i = 0; i < count; ++i) {
+        out[i] = sdeFractalToBound(fractal, p[i]);
+        if (out[i] > skip)
+            continue;
+        index[n] = i;
+        local[n] = sdeFractalLocal(fractal, p[i]);
+        if (++n == kSdeFractalBatch)
+            flush();
+    }
+    if (n > 0)
+        flush();
+    for (size_t i = 0; i < count; ++i)
+        out[i] = sdeApplyCarveGrid(out[i], p[i], grid);
+}
+
 // With c the box centre and h its half-diagonal, every carve whose sphere
 // comes within h of c is applied at c, in order; the rest can't touch the
 // box. Then d > h means the box is air and d < -h means it's solid. (Point
@@ -556,13 +596,15 @@ constexpr uint64_t kMaxMeshCells = uint64_t(1) << 24;
 // Cells per side of the blocks that mf_classify_box may skip.
 constexpr uint32_t kMeshBlock = 8;
 
-// Unit gradient of the SDE (pointing into air), from four samples on a tetrahedron.
-float3 sdeNormal(const mf_context& ctx, float3 p, float e)
+// Unit gradient of the SDE (pointing into air), from samples at p + kNormalTaps[t] * e.
+const float3 kNormalTaps[4] = {float3(1.0f, -1.0f, -1.0f), float3(-1.0f, -1.0f, 1.0f), float3(-1.0f, 1.0f, -1.0f),
+                               float3(1.0f, 1.0f, 1.0f)};
+
+float3 sdeNormal(const mf_context& ctx, float3 p, const float samples[4])
 {
     using namespace manifold::sde;
-    const float3 k0(1.0f, -1.0f, -1.0f), k1(-1.0f, -1.0f, 1.0f), k2(-1.0f, 1.0f, -1.0f), k3(1.0f, 1.0f, 1.0f);
-    const float3 g = k0 * evalSde(ctx, p + k0 * e) + k1 * evalSde(ctx, p + k1 * e) + k2 * evalSde(ctx, p + k2 * e)
-                   + k3 * evalSde(ctx, p + k3 * e);
+    const float3 g = kNormalTaps[0] * samples[0] + kNormalTaps[1] * samples[1] + kNormalTaps[2] * samples[2]
+                   + kNormalTaps[3] * samples[3];
     const float len = length(g);
     if (len > 0.0f)
         return g * (1.0f / len);
@@ -607,6 +649,18 @@ void buildMesh(const mf_context& ctx, const mf_mesh_params& params, mf_mesh& mes
             }
 
     std::vector<float> values(pts[0] * pts[1] * pts[2], NAN);
+    // Points are queued and evaluated in batches; see evalSdeBatch.
+    constexpr size_t kPendingBatch = 4096;
+    std::vector<size_t> pending;
+    std::vector<float3> pendingAt;
+    std::vector<float> pendingValues(kPendingBatch);
+    const auto evalPending = [&] {
+        evalSdeBatch(ctx, pendingAt.data(), pendingAt.size(), pendingValues.data());
+        for (size_t i = 0; i < pending.size(); ++i)
+            values[pending[i]] = pendingValues[i];
+        pending.clear();
+        pendingAt.clear();
+    };
     for (const Block& b : blockList) {
         if (b.cls != MF_BOX_SURFACE)
             continue;
@@ -614,10 +668,16 @@ void buildMesh(const mf_context& ctx, const mf_mesh_params& params, mf_mesh& mes
             for (uint32_t j = b.lo[1]; j <= b.hi[1]; ++j)
                 for (uint32_t i = b.lo[0]; i <= b.hi[0]; ++i) {
                     float& v = values[pointIndex(i, j, k)];
-                    if (std::isnan(v))
-                        v = evalSde(ctx, pointAt(i, j, k));
+                    if (std::isnan(v)) {
+                        v = 0.0f; // queued
+                        pending.push_back(pointIndex(i, j, k));
+                        pendingAt.push_back(pointAt(i, j, k));
+                        if (pending.size() == kPendingBatch)
+                            evalPending();
+                    }
                 }
     }
+    evalPending();
     for (const Block& b : blockList) {
         if (b.cls == MF_BOX_SURFACE)
             continue;
@@ -663,12 +723,32 @@ void buildMesh(const mf_context& ctx, const mf_mesh_params& params, mf_mesh& mes
                         ++crossings;
                     }
                     const float3 p = sum * (1.0f / float(crossings));
-                    const float3 normal = sdeNormal(ctx, p, 0.1f * cs);
                     cellVertex[cellIndex(i, j, k)] = static_cast<uint32_t>(mesh.positions.size() / 3);
                     mesh.positions.insert(mesh.positions.end(), {p.x, p.y, p.z});
-                    mesh.normals.insert(mesh.normals.end(), {normal.x, normal.y, normal.z});
                     surfaceCells.push_back(cellIndex(i, j, k));
                 }
+    }
+
+    // Normals, from the SDE around each vertex, sampled in batches.
+    const size_t vertexCount = mesh.positions.size() / 3;
+    const auto vertexAt = [&](size_t v) {
+        return float3(mesh.positions[3 * v], mesh.positions[3 * v + 1], mesh.positions[3 * v + 2]);
+    };
+    mesh.normals.resize(mesh.positions.size());
+    std::vector<float3> taps(kPendingBatch);
+    std::vector<float> tapValues(kPendingBatch);
+    for (size_t start = 0; start < vertexCount; start += kPendingBatch / 4) {
+        const size_t count = std::min(vertexCount - start, kPendingBatch / 4);
+        for (size_t v = 0; v < count; ++v)
+            for (int t = 0; t < 4; ++t)
+                taps[4 * v + t] = vertexAt(start + v) + kNormalTaps[t] * (0.1f * cs);
+        evalSdeBatch(ctx, taps.data(), 4 * count, tapValues.data());
+        for (size_t v = 0; v < count; ++v) {
+            const float3 normal = sdeNormal(ctx, vertexAt(start + v), &tapValues[4 * v]);
+            mesh.normals[3 * (start + v)] = normal.x;
+            mesh.normals[3 * (start + v) + 1] = normal.y;
+            mesh.normals[3 * (start + v) + 2] = normal.z;
+        }
     }
 
     // Quads. Each grid edge is owned by the cell at its lower end; along axis
@@ -807,9 +887,14 @@ mf_result mf_sde_eval_batch(const mf_context* ctx, const float* positions_xyz, u
 {
     if (!ctx || (count > 0 && (!positions_xyz || !out_distances)))
         return MF_ERROR_INVALID_ARGUMENT;
-    for (uint32_t i = 0; i < count; ++i) {
-        const float* p = positions_xyz + 3 * static_cast<size_t>(i);
-        out_distances[i] = evalSde(*ctx, float3(p[0], p[1], p[2]));
+    float3 chunk[256];
+    for (uint32_t start = 0; start < count; start += 256) {
+        const uint32_t n = std::min(count - start, 256u);
+        for (uint32_t i = 0; i < n; ++i) {
+            const float* p = positions_xyz + 3 * (size_t(start) + i);
+            chunk[i] = float3(p[0], p[1], p[2]);
+        }
+        evalSdeBatch(*ctx, chunk, n, out_distances + start);
     }
     return MF_OK;
 }

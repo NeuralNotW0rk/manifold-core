@@ -72,4 +72,53 @@ inline SdeFractalStep sdeLoadFractalStep(const SdeFractal& fractal, uint index) 
 #include "sde_world.h"
 #undef SDE_FN
 
+// sdeFractalUnits for up to kSdeFractalBatch points at once. Choosing each
+// step's op once per batch instead of once per point runs several times
+// faster than sdeFractalUnits, and calls the same step functions, so the
+// results are identical.
+constexpr uint kSdeFractalBatch = 64;
+
+inline void sdeFractalUnitsBatch(const SdeFractal& fractal, const float3* origin, uint count, float* out)
+{
+    SdeFoldState z[kSdeFractalBatch];
+    for (uint i = 0; i < count; ++i)
+        z[i] = sdeFoldStart(origin[i]);
+    const auto each = [&](auto step) {
+        for (uint i = 0; i < count; ++i)
+            z[i] = step(z[i], origin[i]);
+    };
+    const auto run = [&](const SdeFractalStep& s) {
+        // Keep in step with sdeFractalStep.
+        switch (s.op) {
+        case kSdeFoldBox: each([&](SdeFoldState q, float3) { return sdeFoldBox(q, s.v); }); break;
+        case kSdeFoldSphere: each([&](SdeFoldState q, float3) { return sdeFoldSphere(q, s.u.x, s.u.y); }); break;
+        case kSdeFoldScaleOrigin: each([&](SdeFoldState q, float3 o) { return sdeFoldScaleOrigin(q, s.k, o); }); break;
+        case kSdeFoldScaleTranslate:
+            each([&](SdeFoldState q, float3) { return sdeFoldScaleTranslate(q, s.k, s.v); });
+            break;
+        case kSdeFoldAbs: each([&](SdeFoldState q, float3) { return sdeFoldAbs(q, s.v); }); break;
+        case kSdeFoldMenger: each([&](SdeFoldState q, float3) { return sdeFoldMenger(q); }); break;
+        case kSdeFoldSierpinski: each([&](SdeFoldState q, float3) { return sdeFoldSierpinski(q); }); break;
+        case kSdeFoldPlane: each([&](SdeFoldState q, float3) { return sdeFoldPlane(q, s.v, s.k); }); break;
+        case kSdeFoldRotateX: each([&](SdeFoldState q, float3) { return sdeFoldRotateX(q, s.u.x, s.u.y); }); break;
+        case kSdeFoldRotateY: each([&](SdeFoldState q, float3) { return sdeFoldRotateY(q, s.u.x, s.u.y); }); break;
+        case kSdeFoldRotateZ: each([&](SdeFoldState q, float3) { return sdeFoldRotateZ(q, s.u.x, s.u.y); }); break;
+        case kSdeFoldRepeat: each([&](SdeFoldState q, float3) { return sdeFoldRepeat(q, s.v); }); break;
+        case kSdeShapeSphere: each([&](SdeFoldState q, float3) { return sdeShapeSphere(q, s.v, s.k); }); break;
+        case kSdeShapeBox: each([&](SdeFoldState q, float3) { return sdeShapeBox(q, s.v, s.u); }); break;
+        default: each([&](SdeFoldState q, float3) { return sdeShapeTetrahedron(q, s.v, s.k); }); break;
+        }
+    };
+    const uint loopEnd = fractal.headCount + fractal.loopCount;
+    for (uint i = 0; i < fractal.headCount; ++i)
+        run(fractal.steps[i]);
+    for (uint n = 0; n < fractal.iterations; ++n)
+        for (uint j = fractal.headCount; j < loopEnd; ++j)
+            run(fractal.steps[j]);
+    for (uint t = loopEnd; t < fractal.stepCount; ++t)
+        run(fractal.steps[t]);
+    for (uint i = 0; i < count; ++i)
+        out[i] = z[i].d;
+}
+
 } // namespace manifold::sde

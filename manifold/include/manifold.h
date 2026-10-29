@@ -287,7 +287,8 @@ MF_API void mf_mesh_destroy(mf_mesh* mesh);
 MF_API uint32_t mf_raycast(const mf_context* ctx, const float origin[3], const float dir[3],
                            float max_distance, float* out_distance);
 
-/* Batch form for physics meshing: positions_xyz holds count packed xyz triples. */
+/* Batch form of mf_sde_eval, with identical results: positions_xyz holds count
+ * packed xyz triples. Several times faster per point on fractals. */
 MF_API mf_result mf_sde_eval_batch(const mf_context* ctx, const float* positions_xyz,
                                    uint32_t count, float* out_distances);
 

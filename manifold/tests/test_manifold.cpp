@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -978,6 +979,29 @@ int fractalViolations(const mf_context* ctx, float reach, int wanted, Rng& rng, 
     return violations;
 }
 
+// The number of count random points within half of c where
+// mf_sde_eval_batch differs at all from mf_sde_eval. Fractals evaluate in
+// batches, so this is what keeps them running the same steps.
+int batchMismatches(const mf_context* ctx, Vec3 c, float half, int count, Rng& rng)
+{
+    std::vector<float> positions(3 * static_cast<size_t>(count)), batch(count);
+    for (float& x : positions)
+        x = rng.signedNext() * half;
+    for (int i = 0; i < count; ++i) {
+        positions[3 * i] += c.x;
+        positions[3 * i + 1] += c.y;
+        positions[3 * i + 2] += c.z;
+    }
+    if (mf_sde_eval_batch(ctx, positions.data(), static_cast<uint32_t>(count), batch.data()) != MF_OK)
+        return count;
+    int mismatches = 0;
+    for (int i = 0; i < count; ++i) {
+        const float single = mf_sde_eval(ctx, positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]);
+        mismatches += std::memcmp(&single, &batch[i], sizeof(float)) != 0;
+    }
+    return mismatches;
+}
+
 void testFractals(mf_context* ctx)
 {
     const Vec3 planetProbe{0.0f, 2550.0f, 0.0f};
@@ -1050,6 +1074,33 @@ void testFractals(mf_context* ctx)
     EXPECT(mf_set_fractal(ctx, &params, tiled, MF_MAX_FRACTAL_STEPS + 1) == MF_ERROR_INVALID_ARGUMENT);
     EXPECT(sde(ctx, {2.0f, 0.0f, 0.0f}) == tiledValue);
 
+    // Batches run every op exactly as single points do.
+    {
+        mf_fold everyOp[16] = {makeFold(MF_FOLD_ROTATE_X, {}, 0.3f),
+                               makeFold(MF_FOLD_ABS, {0.1f, 0.0f, -0.2f}),
+                               makeFold(MF_FOLD_PLANE, {1.0f, 1.0f, 0.0f}, 0.2f),
+                               makeFold(MF_FOLD_BOX, {1.0f, 0.8f, 1.2f}),
+                               makeFold(MF_FOLD_SPHERE),
+                               makeFold(MF_FOLD_MENGER),
+                               makeFold(MF_FOLD_SIERPINSKI),
+                               makeFold(MF_FOLD_ROTATE_Y, {}, 0.5f),
+                               makeFold(MF_FOLD_ROTATE_Z, {}, 0.7f),
+                               makeFold(MF_FOLD_SCALE_ORIGIN, {}, 1.8f),
+                               makeFold(MF_FOLD_SCALE_TRANSLATE, {-0.5f, 0.2f, 0.1f}, -1.1f),
+                               makeFold(MF_FOLD_REPEAT, {3.0f, 0.0f, 3.0f}),
+                               makeFold(MF_SHAPE_SPHERE, {0.2f, 0.0f, 0.0f}, 0.5f),
+                               makeFold(MF_SHAPE_BOX, {0.0f, 0.1f, 0.0f}),
+                               makeFold(MF_SHAPE_TETRAHEDRON, {}, 0.7f),
+                               makeFold(MF_SHAPE_SPHERE, {}, 0.1f)};
+        everyOp[4].u[0] = 0.5f;
+        everyOp[4].u[1] = 1.0f;
+        everyOp[13].u[0] = everyOp[13].u[1] = everyOp[13].u[2] = 0.6f;
+        mf_fractal_params everyOpParams = {{1.0f, -2.0f, 0.5f}, 3.0f, 40.0f, 0.9f, 6, 1, 10};
+        EXPECT(mf_set_fractal(ctx, &everyOpParams, everyOp, 16) == MF_OK);
+        Rng rng;
+        EXPECT(batchMismatches(ctx, {1.0f, -2.0f, 0.5f}, 50.0f, 1000, rng) == 0); // some beyond the bound
+    }
+
     // Presets report their size, and fail cleanly when the buffer is short.
     const float center[3] = {0.0f, 0.0f, 0.0f};
     uint32_t count = 0;
@@ -1091,6 +1142,9 @@ void testFractals(mf_context* ctx)
         EXPECT(violations == 0);
         EXPECT(wrong == 0);
         EXPECT(decided > 30);
+        EXPECT(batchMismatches(ctx, {0.0f, 0.0f, 0.0f}, 1100.0f, 500, rng) == 0);
+        if (!hits.empty())
+            EXPECT(batchMismatches(ctx, hits[0], 20.0f, 500, rng) == 0);
 
         if (!hits.empty()) {
             const Vec3 h = hits[0];
@@ -1126,6 +1180,7 @@ void testFractals(mf_context* ctx)
     const mf_carve dig = makeCarve(inside, 5.0f, MF_CARVE_SUBTRACT);
     EXPECT(mf_carve_add(ctx, &dig) == MF_OK);
     EXPECT(sde(ctx, inside) > 0.0f);
+    EXPECT(batchMismatches(ctx, inside, 10.0f, 300, rng) == 0);
     mf_context* clone = nullptr;
     EXPECT(mf_clone(ctx, &clone) == MF_OK);
     EXPECT(sde(clone, inside + Vec3{0.0f, -20.0f, 0.0f}) == sde(ctx, inside + Vec3{0.0f, -20.0f, 0.0f}));

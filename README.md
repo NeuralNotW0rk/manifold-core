@@ -92,7 +92,9 @@ Fractals reach shaders in one of two ways (see `manifold/shared/sde_fractal.h`):
 without recompiling, while `mf_fractal_source` writes the same calls with the
 steps baked in, which GPUs run several times faster. The native host compiles
 that into its shader at run time with Slang's library; Godot sets it as shader
-code.
+code. On the CPU, the mesher and `mf_sde_eval_batch` run the interpreter on
+batches of points, choosing each step's op once per batch, which makes them
+about five times faster per point than `mf_sde_eval`, with identical results.
 
 ## Controls
 
