@@ -10,9 +10,10 @@
 //
 //   float sdeFractalUnits(SdeFractal fractal, float3 origin, float detail);  // distance in fractal units
 //
-// detail is the smallest feature worth showing, in fractal units (0 for
-// all of them): the loop stops once the folds have scaled space so far that
-// what they add is smaller (see sdeFractalStops and sdeFractalBlend).
+// detail is the smallest feature worth showing, as a fraction of the whole
+// fractal's extent (0 for all of them; see sdeFractalDetail in sde_world.h):
+// the loop stops once what it adds is smaller (see sdeFractalStops and
+// sdeFractalBlend).
 //
 // for sde_world.h to use:
 //   - sde_fractal_interpreter.h reads the steps from a buffer at run time.
@@ -203,7 +204,7 @@ SDE_FN SdeFoldState sdeShapeTetrahedron(SdeFoldState z, float3 center, float rad
 }
 
 // Detail by distance. Each pass of the loop shrinks the features it adds
-// by the factor it multiplies w by, so they are about 1 / w units across.
+// by the factor it multiplies w by, so they are about 1 / w of the whole.
 // Once w * detail >= 1, they're smaller than detail; the loop stops there,
 // and one pass more is run outside it, leaving two levels: coarse, the
 // point as it was when the loop stopped, and fine, one pass later. Each gets

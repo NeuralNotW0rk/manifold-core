@@ -70,9 +70,16 @@ SDE_FN float3 sdeFractalLocal(SdeFractalFrame frame, float3 p)
     return float3(dot(frame.ax, d), dot(frame.ay, d), dot(frame.az, d)) * (1.0f / frame.scale);
 }
 
-// detail in a copy's fractal units.
+// detail as sdeFractalUnits takes it: relative to the copy's whole extent
+// (its bound, or one fractal unit when unbounded). Each pass shrinks
+// everything still to come by its factor, so what pass n adds spans about
+// the whole fractal's extent / w, not 1 / w: in fractals that shrink little
+// per pass and shift a lot (the tree planet's 1.3), the canopy that later
+// passes build together spans far more than one pass's features.
 SDE_FN float sdeFractalDetail(SdeFractalFrame frame, float detail)
 {
+    if (frame.boundRadius > 0.0f)
+        return detail * (1.0f / frame.boundRadius);
     return detail * (1.0f / frame.scale);
 }
 
