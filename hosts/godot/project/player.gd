@@ -3,13 +3,18 @@ extends CharacterBody3D
 ## body keeps itself upright against the local "up".
 ##
 ## Mouse looks (click to capture, Esc to release), WASD moves, Space jumps,
-## left click digs where you look, right click fills.
+## left click digs where you look, right click fills. F toggles flying,
+## through walls: WASD moves where you look, Space and Ctrl rise and sink,
+## and Shift goes five times faster.
 ##
 ## Run with `-- --selftest` to check headless that the player lands on the
 ## mesh, falls into a hole carved beneath it, and that a mound filled in
 ## beside it reaches the collision mesh; prints SELFTEST PASS/FAIL.
 ## Add `--world N` to start on a fractal preset (see ManifoldWorld.world).
 ## Add `--interior-spacing N` to mesh with ManifoldWorld.interior_spacing.
+## With a fractal, `--combine N` sets how it meets the planet (3, intersect,
+## makes its air caves inside the planet; see ManifoldFractal.combine) and
+## `--zoom X` scales it about the planet's centre.
 
 @export var world_path: NodePath
 @export var walk_speed := 6.0
@@ -17,6 +22,7 @@ extends CharacterBody3D
 @export var gravity := 9.8
 @export var mouse_sensitivity := 0.003
 @export var carve_radius := 3.0
+@export var fly_speed := 20.0
 
 @onready var world := get_node(world_path)
 @onready var camera: Camera3D = $Camera3D
@@ -27,6 +33,8 @@ var _landed_at := Vector3.ZERO
 var _saw_background_remesh := false
 var _mound_from := Vector3.ZERO
 var _mound_before := 0.0
+var _flying := false
+var _spawned := false
 
 
 func _ready() -> void:
@@ -37,12 +45,29 @@ func _ready() -> void:
 	var spacing_arg := args.find("--interior-spacing")
 	if spacing_arg >= 0 and spacing_arg + 1 < args.size():
 		world.interior_spacing = int(args[spacing_arg + 1])
+	var combine_arg := args.find("--combine")
+	var zoom_arg := args.find("--zoom")
+	if world.fractal and (combine_arg >= 0 or zoom_arg >= 0):
+		if combine_arg >= 0 and combine_arg + 1 < args.size():
+			world.fractal.combine = int(args[combine_arg + 1])
+		if zoom_arg >= 0 and zoom_arg + 1 < args.size():
+			var zoom := float(args[zoom_arg + 1])
+			world.fractal.scale *= zoom
+			world.fractal.bound_radius *= zoom
+		# The world takes fractal edits at the end of the frame; spawn after.
+		_spawn.call_deferred()
+	else:
+		_spawn()
+	if not _selftest:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+
+
+func _spawn() -> void:
 	# Just off the axis, which fractals often only graze.
 	var ground: Vector3 = world.surface_point(Vector3(0.05, 1.0, 0.03))
 	global_position = ground + world.up_at(ground) * 2.0
 	world.update_region(global_position)
-	if not _selftest:
-		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_spawned = true
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -58,12 +83,21 @@ func _unhandled_input(event: InputEvent) -> void:
 				event.button_index == MOUSE_BUTTON_RIGHT)
 	elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_F:
+		_flying = not _flying
+		$Shape.disabled = _flying
+		velocity = Vector3.ZERO
 
 
 func _physics_process(delta: float) -> void:
+	if not _spawned:
+		return
 	var up: Vector3 = world.up_at(global_position)
 	up_direction = up
 	_stand_upright(up)
+	if _flying:
+		_fly(up, delta)
+		return
 
 	var input := Vector2(
 		float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)),
@@ -79,6 +113,16 @@ func _physics_process(delta: float) -> void:
 
 	if _selftest:
 		_selftest_step(up)
+
+
+# Moves where the camera looks, through anything.
+func _fly(up: Vector3, delta: float) -> void:
+	var look := -camera.global_basis.z
+	var move := global_basis.x * (float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)))
+	move += look * (float(Input.is_physical_key_pressed(KEY_W)) - float(Input.is_physical_key_pressed(KEY_S)))
+	move += up * (float(Input.is_physical_key_pressed(KEY_SPACE)) - float(Input.is_physical_key_pressed(KEY_CTRL)))
+	var speed := fly_speed * (5.0 if Input.is_physical_key_pressed(KEY_SHIFT) else 1.0)
+	global_position += move.normalized() * speed * delta if move.length_squared() > 0.0 else Vector3.ZERO
 
 
 # Turns the body so its y axis is `up`, keeping its heading.
