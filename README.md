@@ -77,6 +77,10 @@ cmake --build --preset godot-debug
 ctest --preset godot-debug
 ```
 
+Use `godot-release` for both instead to play: both builds load in the editor,
+but meshing fractals is about ten times slower in Debug (the tree planet
+remeshes in ~550 ms rather than ~55 ms).
+
 The build copies the extension into `hosts/godot/project/bin/` and the shared
 SDE headers into `hosts/godot/project/shared/`; open `hosts/godot/project` in
 the Godot editor and press Play. `terrain.gdshader` raymarches the planet using

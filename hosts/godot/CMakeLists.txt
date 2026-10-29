@@ -1,29 +1,10 @@
 # Godot host: a GDExtension (C++ against godot-cpp) that links Manifold and
 # exposes it to Godot as nodes. Godot loads the extension from the project in
-# hosts/godot/project, where the build copies it.
-include(FetchContent)
-
+# hosts/godot/project, where the build copies it. godot-cpp itself is
+# fetched by godot_cpp.cmake, before Manifold's targets exist.
 if(MANIFOLD_SHARED)
   message(FATAL_ERROR "The Godot host links Manifold statically into the extension; configure with MANIFOLD_SHARED=OFF")
 endif()
-
-# godot-cpp generates its bindings with Python at configure time; fail early with a clear message.
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
-
-# godot-cpp 10.x is versioned independently of Godot; GODOTCPP_API_VERSION picks the
-# Godot API it targets. Extensions run on that Godot version and later minor versions.
-set(GODOTCPP_API_VERSION "4.7" CACHE STRING "Godot API version the extension targets")
-set(GODOTCPP_TARGET "template_debug" CACHE STRING "godot-cpp target (template_debug works in the editor)")
-# Manifold is built with exceptions; keep the whole DLL consistent.
-set(GODOTCPP_DISABLE_EXCEPTIONS OFF CACHE BOOL "" FORCE)
-# Our /W4 shouldn't report warnings from inside godot-cpp's headers.
-set(GODOTCPP_SYSTEM_HEADERS ON CACHE BOOL "" FORCE)
-FetchContent_Declare(godot-cpp
-  GIT_REPOSITORY https://github.com/godotengine/godot-cpp.git
-  GIT_TAG 10.0.0-stable
-  GIT_SHALLOW TRUE
-)
-FetchContent_MakeAvailable(godot-cpp)
 
 set(MANIFOLD_GODOT_PROJECT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/project)
 

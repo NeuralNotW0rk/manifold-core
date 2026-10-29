@@ -25,6 +25,10 @@ if(MANIFOLD_BUILD_TESTS)
   enable_testing()
 endif()
 
+if(MANIFOLD_BUILD_GODOT_HOST)
+  include(hosts/godot/godot_cpp.cmake) # first: it sets the MSVC runtime for the targets after it
+endif()
+
 add_subdirectory(manifold)
 
 if(MANIFOLD_BUILD_NATIVE_HOST)

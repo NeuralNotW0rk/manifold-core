@@ -37,7 +37,8 @@
     { "name": "release", "configurePreset": "windows", "configuration": "Release" },
     { "name": "shared-debug", "configurePreset": "windows-shared", "configuration": "Debug" },
     { "name": "shared-release", "configurePreset": "windows-shared", "configuration": "Release" },
-    { "name": "godot-debug", "configurePreset": "godot", "configuration": "Debug" }
+    { "name": "godot-debug", "configurePreset": "godot", "configuration": "Debug" },
+    { "name": "godot-release", "configurePreset": "godot", "configuration": "Release" }
   ],
   "testPresets": [
     {
@@ -62,6 +63,12 @@
       "name": "godot-debug",
       "configurePreset": "godot",
       "configuration": "Debug",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "godot-release",
+      "configurePreset": "godot",
+      "configuration": "Release",
       "output": { "outputOnFailure": true }
     }
   ]
