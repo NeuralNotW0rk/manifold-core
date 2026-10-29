@@ -26,6 +26,7 @@ constexpr float3 operator-(float3 a) { return {-a.x, -a.y, -a.z}; }
 
 // Scalar overloads live in this namespace so unqualified calls in the shared
 // code resolve here rather than to the C library.
+inline float abs(float x) { return std::fabs(x); }
 inline float floor(float x) { return std::floor(x); }
 inline float min(float a, float b) { return std::min(a, b); }
 inline float max(float a, float b) { return std::max(a, b); }
@@ -51,6 +52,22 @@ inline SdeCarveCell sdeLoadCarveCell(const SdeCarveGrid& grid, uint slot) { retu
 inline SdeCarve sdeLoadCarve(const SdeCarveGrid& grid, uint index) { return grid.carves[index]; }
 
 #include "sde_carve_grid.h"
+
+// And the fractal's steps are a plain array (see sde_fractal.h).
+struct SdeFractal {
+    const SdeFractalStep* steps;
+    float3 center;
+    float scale;
+    float boundRadius;
+    float stepScale;
+    uint iterations;
+    uint headCount;
+    uint loopCount;
+    uint stepCount;
+};
+inline SdeFractalStep sdeLoadFractalStep(const SdeFractal& fractal, uint index) { return fractal.steps[index]; }
+
+#include "sde_fractal.h"
 #undef SDE_FN
 
 } // namespace manifold::sde

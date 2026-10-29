@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 3u
+#define MF_API_VERSION 4u
 
 typedef struct mf_context mf_context;
 
@@ -90,6 +90,83 @@ typedef struct mf_carve_grid {
     float add_max[3];
 } mf_carve_grid;
 
+/* Fractals are composed from steps, after PySpace (github.com/HackerPoet/PySpace):
+ * folds move the point being evaluated, and shapes measure a distance from
+ * wherever the folds have taken it. A fractal keeps the nearest shape distance,
+ * divided by how much the folds have scaled space. Field use per op, all in
+ * fractal units: */
+typedef enum mf_fold_op {
+    MF_FOLD_ABS = 1,             /* p = |p - v| + v, per axis */
+    MF_FOLD_PLANE = 2,           /* mirrors across the plane dot(p, v) = k onto its +v side; v nonzero */
+    MF_FOLD_BOX = 3,             /* reflects each axis back inside [-v, v]; v > 0 */
+    MF_FOLD_SPHERE = 4,          /* inverts inside radius u[1], scales by u[1]^2 / u[0]^2 inside u[0]; 0 < u[0] <= u[1] */
+    MF_FOLD_MENGER = 5,          /* sorts p so x >= y >= z */
+    MF_FOLD_SIERPINSKI = 6,      /* mirrors across the planes x + y = 0, x + z = 0, y + z = 0 */
+    MF_FOLD_SCALE_TRANSLATE = 7, /* p = p * k + v; k nonzero */
+    MF_FOLD_SCALE_ORIGIN = 8,    /* p = p * k + the point being evaluated (Mandelbox); k nonzero */
+    MF_FOLD_ROTATE_X = 9,        /* rotates by k radians about x */
+    MF_FOLD_ROTATE_Y = 10,       /* about y */
+    MF_FOLD_ROTATE_Z = 11,       /* about z */
+    MF_FOLD_REPEAT = 12,         /* folds each axis with v > 0 into one cell of period v; v >= 0 */
+    MF_SHAPE_SPHERE = 64,        /* sphere of radius k > 0 at v */
+    MF_SHAPE_BOX = 65,           /* box of half extents u > 0 at v */
+    MF_SHAPE_TETRAHEDRON = 66    /* regular tetrahedron at v with vertices k > 0 along each (+-1, +-1, +-1) of even parity */
+} mf_fold_op;
+
+/* One step of a fractal; unused fields are ignored. */
+typedef struct mf_fold {
+    uint32_t op; /* mf_fold_op */
+    float v[3];
+    float u[3];
+    float k;
+} mf_fold;
+
+#define MF_MAX_FRACTAL_STEPS 64u
+#define MF_MAX_FRACTAL_ITERATIONS 256u
+
+/* Steps [0, head_count) run once, then [head_count, head_count + loop_count)
+ * repeat iterations times, then the rest run once. */
+typedef struct mf_fractal_params {
+    float center[3];     /* world position of the fractal's origin */
+    float scale;         /* metres per fractal unit; > 0 */
+    float bound_radius;  /* metres; > 0 clips the fractal to this sphere around center, and rays from
+                            outside it skip the iterations. 0 leaves it unbounded. */
+    float step_scale;    /* (0, 1]; scales the distance estimate. Lower it if raymarching shows holes. */
+    uint32_t iterations; /* <= MF_MAX_FRACTAL_ITERATIONS */
+    uint32_t head_count;
+    uint32_t loop_count;
+} mf_fractal_params;
+
+/* A step as the shared SDE code reads it: an mf_fold with its parameters
+ * prepared (rotations as sine and cosine, sphere fold radii squared, plane
+ * normals unit length). Mirrors SdeFractalStep; 32 bytes, uploads as-is. */
+typedef struct mf_fractal_step {
+    float v[3];
+    uint32_t op;
+    float u[3];
+    float k;
+} mf_fractal_step;
+
+/* The fractal ready to upload. Hosts evaluate it with sdeWorld from
+ * manifold/shared/sde_fractal.h; step_count is 0 while the world is the planet. */
+typedef struct mf_fractal_view {
+    const mf_fractal_step* steps;
+    uint32_t step_count;
+    mf_fractal_params params;
+} mf_fractal_view;
+
+/* Scenes from PySpace's demo, for testing. */
+typedef enum mf_fractal_preset_id {
+    MF_FRACTAL_MANDELBOX = 0,
+    MF_FRACTAL_MENGER = 1,
+    MF_FRACTAL_SIERPINSKI_TETRAHEDRON = 2,
+    MF_FRACTAL_MAUSOLEUM = 3,
+    MF_FRACTAL_TREE_PLANET = 4,
+    MF_FRACTAL_SNOW_STADIUM = 5,
+    MF_FRACTAL_BUTTERWEED_HILLS = 6,
+    MF_FRACTAL_PRESET_COUNT = 7
+} mf_fractal_preset_id;
+
 MF_API uint32_t mf_api_version(void);
 MF_API void mf_default_planet_params(mf_planet_params* out_params);
 
@@ -108,6 +185,23 @@ MF_API void mf_destroy(mf_context* ctx);
 
 MF_API mf_result mf_get_planet_params(const mf_context* ctx, mf_planet_params* out_params);
 MF_API mf_result mf_set_planet_params(mf_context* ctx, const mf_planet_params* params);
+
+/* Makes the world a fractal of count steps instead of the planet; count 0
+ * (steps may then be NULL) goes back to the planet. Fails with
+ * MF_ERROR_INVALID_ARGUMENT, leaving the world as it was, unless the params
+ * and every step are valid (see mf_fold_op), count <= MF_MAX_FRACTAL_STEPS,
+ * head_count + loop_count <= count, and at least one step is a shape.
+ * Carves apply on top of whichever world is set. */
+MF_API mf_result mf_set_fractal(mf_context* ctx, const mf_fractal_params* params, const mf_fold* steps,
+                                uint32_t count);
+/* The pointers are valid until the next mf_set_fractal. */
+MF_API mf_result mf_get_fractal(const mf_context* ctx, mf_fractal_view* out_view);
+/* Fills in a preset scaled to fit within radius metres of center. Writes up
+ * to capacity steps; *out_count is the number the preset needs, and
+ * MF_ERROR_CAPACITY means capacity was too small. */
+MF_API mf_result mf_fractal_preset(uint32_t preset, const float center[3], float radius,
+                                   mf_fractal_params* out_params, mf_fold* out_steps, uint32_t capacity,
+                                   uint32_t* out_count);
 
 /* Signed distance estimate including carves: negative inside solid ground.
  * A conservative bound, not an exact distance; safe to step along. */

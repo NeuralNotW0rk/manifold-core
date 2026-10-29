@@ -34,10 +34,23 @@ struct FrameConstants {
     float frequency;
     uint32_t octaves;
     uint32_t seed;
+
+    // SdeFractal (manifold/shared/sde_fractal.h); fractalStepCount 0 draws the planet.
+    uint64_t fractalSteps; // VkDeviceAddress of SdeFractalStep[fractalStepCount]
+    uint32_t fractalHeadCount;
+    uint32_t fractalLoopCount;
+    float fractalCenter[3];
+    float fractalScale;
+    float fractalBoundRadius;
+    float fractalStepScale;
+    uint32_t fractalIterations;
+    uint32_t fractalStepCount;
 };
 
 static_assert(offsetof(FrameConstants, carveCells) == 64, "FrameConstants layout must match raymarch.slang");
 static_assert(offsetof(FrameConstants, addMin) == 80, "FrameConstants layout must match raymarch.slang");
 static_assert(offsetof(FrameConstants, addMax) == 96, "FrameConstants layout must match raymarch.slang");
 static_assert(offsetof(FrameConstants, planetCenter) == 128, "FrameConstants layout must match raymarch.slang");
-static_assert(sizeof(FrameConstants) == 160, "FrameConstants layout must match raymarch.slang");
+static_assert(offsetof(FrameConstants, fractalSteps) == 160, "FrameConstants layout must match raymarch.slang");
+static_assert(offsetof(FrameConstants, fractalCenter) == 176, "FrameConstants layout must match raymarch.slang");
+static_assert(sizeof(FrameConstants) == 208, "FrameConstants layout must match raymarch.slang");

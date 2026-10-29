@@ -20,6 +20,7 @@ add_custom_command(
           -I ${MANIFOLD_SHARED_DIR}
           -o ${raymarch_spv}
   DEPENDS raymarch.slang ${MANIFOLD_SHARED_DIR}/sde_terrain.h ${MANIFOLD_SHARED_DIR}/sde_carve_grid.h
+          ${MANIFOLD_SHARED_DIR}/sde_fractal.h
   COMMENT "slangc raymarch.slang -> SPIR-V"
   VERBATIM
 )

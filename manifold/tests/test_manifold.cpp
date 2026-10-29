@@ -924,6 +924,206 @@ void testCloneAndThreads(mf_context* ctx)
     EXPECT(mf_clone(ctx, nullptr) == MF_ERROR_INVALID_ARGUMENT);
 }
 
+mf_fold makeFold(mf_fold_op op, Vec3 v = {0.0f, 0.0f, 0.0f}, float k = 0.0f)
+{
+    mf_fold f{};
+    f.op = op;
+    f.v[0] = v.x;
+    f.v[1] = v.y;
+    f.v[2] = v.z;
+    f.k = k;
+    return f;
+}
+
+bool near(float a, float b)
+{
+    return std::fabs(a - b) < 1e-3f * std::max(1.0f, std::fabs(b));
+}
+
+// Like conservativeViolations, but for points near a fractal's surface, and
+// ignoring points nearer it than float rounding resolves (|d| < 1 mm), where
+// sign flips are noise rather than a broken bound.
+int fractalViolations(const mf_context* ctx, float reach, int wanted, Rng& rng, int& probes)
+{
+    int violations = 0;
+    probes = 0;
+    for (int i = 0; i < 200 * wanted && probes < wanted; ++i) {
+        const Vec3 p = Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * reach;
+        const float d = sde(ctx, p);
+        if (std::fabs(d) > 0.03f * reach || std::fabs(d) < 0.001f)
+            continue;
+        ++probes;
+        for (int j = 0; j < 16; ++j) {
+            const float dq = sde(ctx, p + rng.direction() * (std::fabs(d) * 0.999f * rng.next()));
+            if ((d > 0.0f && dq < 0.0f) || (d < 0.0f && dq > 0.0f)) {
+                ++violations;
+                break;
+            }
+        }
+    }
+    return violations;
+}
+
+void testFractals(mf_context* ctx)
+{
+    const Vec3 planetProbe{0.0f, 2550.0f, 0.0f};
+    const float planetValue = sde(ctx, planetProbe);
+    mf_fractal_view view{};
+    EXPECT(mf_get_fractal(ctx, &view) == MF_OK && view.step_count == 0);
+
+    // A lone sphere, no folds: exact distances, scaled into metres.
+    mf_fractal_params params = {{0.0f, 0.0f, 0.0f}, 10.0f, 0.0f, 1.0f, 0, 0, 0};
+    const mf_fold sphere = makeFold(MF_SHAPE_SPHERE, {1.0f, 0.0f, 0.0f}, 2.0f);
+    EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_OK);
+    EXPECT(near(sde(ctx, {10.0f, 0.0f, 0.0f}), -20.0f));
+    EXPECT(near(sde(ctx, {10.0f, 50.0f, 0.0f}), 30.0f));
+    // The bound clips the fractal, and far outside it gives the distance to it.
+    params.bound_radius = 15.0f;
+    EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_OK);
+    EXPECT(near(sde(ctx, {10.0f, 0.0f, 0.0f}), -5.0f));
+    EXPECT(near(sde(ctx, {0.0f, 1000.0f, 0.0f}), 985.0f));
+
+    // Head steps run once, loop steps repeat, tail steps run after: the head
+    // moves the sphere to x = -5, and three doublings shrink radius 8 to 1.
+    params = {{0.0f, 0.0f, 0.0f}, 1.0f, 0.0f, 1.0f, 3, 1, 1};
+    const mf_fold program[3] = {makeFold(MF_FOLD_SCALE_TRANSLATE, {5.0f, 0.0f, 0.0f}, 1.0f),
+                                makeFold(MF_FOLD_SCALE_TRANSLATE, {0.0f, 0.0f, 0.0f}, 2.0f),
+                                makeFold(MF_SHAPE_SPHERE, {0.0f, 0.0f, 0.0f}, 8.0f)};
+    EXPECT(mf_set_fractal(ctx, &params, program, 3) == MF_OK);
+    EXPECT(near(sde(ctx, {-5.0f, 0.0f, 0.0f}), -1.0f));
+    EXPECT(near(sde(ctx, {-5.0f, 3.0f, 0.0f}), 2.0f));
+
+    // Rotations turn space: a quarter turn about z brings +y onto +x.
+    params = {{0.0f, 0.0f, 0.0f}, 1.0f, 0.0f, 1.0f, 0, 0, 0};
+    const mf_fold turned[2] = {makeFold(MF_FOLD_ROTATE_Z, {}, 3.14159265f / 2.0f),
+                               makeFold(MF_SHAPE_SPHERE, {1.0f, 0.0f, 0.0f}, 0.5f)};
+    EXPECT(mf_set_fractal(ctx, &params, turned, 2) == MF_OK);
+    EXPECT(near(sde(ctx, {0.0f, 1.0f, 0.0f}), -0.5f));
+
+    // Repeat folds tile space with copies of the sphere at the origin.
+    const mf_fold tiled[2] = {makeFold(MF_FOLD_REPEAT, {4.0f, 4.0f, 4.0f}),
+                              makeFold(MF_SHAPE_SPHERE, {0.0f, 0.0f, 0.0f}, 1.0f)};
+    EXPECT(mf_set_fractal(ctx, &params, tiled, 2) == MF_OK);
+    EXPECT(near(sde(ctx, {8.0f, -4.0f, 12.0f}), -1.0f));
+    EXPECT(near(sde(ctx, {2.0f, 0.0f, 0.0f}), 1.0f));
+
+    // Bad input is rejected and leaves the world as it was.
+    const float tiledValue = sde(ctx, {2.0f, 0.0f, 0.0f});
+    mf_fold bad[2] = {makeFold(MF_FOLD_SPHERE), sphere};
+    bad[0].u[0] = 1.0f;
+    bad[0].u[1] = 0.5f; // minimum radius above the fixed one
+    EXPECT(mf_set_fractal(ctx, &params, bad, 2) == MF_ERROR_INVALID_ARGUMENT);
+    bad[0] = makeFold(static_cast<mf_fold_op>(99));
+    EXPECT(mf_set_fractal(ctx, &params, bad, 2) == MF_ERROR_INVALID_ARGUMENT);
+    bad[0] = makeFold(MF_FOLD_SCALE_TRANSLATE, {}, 0.0f);
+    EXPECT(mf_set_fractal(ctx, &params, bad, 2) == MF_ERROR_INVALID_ARGUMENT);
+    bad[0] = makeFold(MF_FOLD_PLANE, {}, 1.0f); // zero normal
+    EXPECT(mf_set_fractal(ctx, &params, bad, 2) == MF_ERROR_INVALID_ARGUMENT);
+    bad[0] = makeFold(MF_FOLD_ABS, {NAN, 0.0f, 0.0f});
+    EXPECT(mf_set_fractal(ctx, &params, bad, 2) == MF_ERROR_INVALID_ARGUMENT);
+    const mf_fold noShape = makeFold(MF_FOLD_ABS);
+    EXPECT(mf_set_fractal(ctx, &params, &noShape, 1) == MF_ERROR_INVALID_ARGUMENT);
+    mf_fractal_params badParams = params;
+    badParams.head_count = 2;
+    badParams.loop_count = 1; // past the end
+    EXPECT(mf_set_fractal(ctx, &badParams, tiled, 2) == MF_ERROR_INVALID_ARGUMENT);
+    badParams = params;
+    badParams.step_scale = 0.0f;
+    EXPECT(mf_set_fractal(ctx, &badParams, tiled, 2) == MF_ERROR_INVALID_ARGUMENT);
+    badParams = params;
+    badParams.scale = -1.0f;
+    EXPECT(mf_set_fractal(ctx, &badParams, tiled, 2) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_set_fractal(ctx, &params, tiled, MF_MAX_FRACTAL_STEPS + 1) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(sde(ctx, {2.0f, 0.0f, 0.0f}) == tiledValue);
+
+    // Presets report their size, and fail cleanly when the buffer is short.
+    const float center[3] = {0.0f, 0.0f, 0.0f};
+    uint32_t count = 0;
+    EXPECT(mf_fractal_preset(MF_FRACTAL_MANDELBOX, center, 1000.0f, &params, nullptr, 0, &count) == MF_ERROR_CAPACITY);
+    EXPECT(count == 4);
+    EXPECT(mf_fractal_preset(MF_FRACTAL_PRESET_COUNT, center, 1000.0f, &params, nullptr, 0, &count)
+           == MF_ERROR_INVALID_ARGUMENT);
+
+    // Every preset: rays from outside land inside its bound, its distance is
+    // a conservative bound, boxes are classified safely, and it meshes.
+    for (uint32_t id = 0; id < MF_FRACTAL_PRESET_COUNT; ++id) {
+        mf_fold steps[MF_MAX_FRACTAL_STEPS];
+        EXPECT(mf_fractal_preset(id, center, 1000.0f, &params, steps, MF_MAX_FRACTAL_STEPS, &count) == MF_OK);
+        EXPECT(mf_set_fractal(ctx, &params, steps, count) == MF_OK);
+        Rng rng;
+        std::vector<Vec3> hits;
+        for (int i = 0; i < 64; ++i) {
+            const Vec3 dir = rng.direction();
+            const Vec3 from = dir * 3000.0f;
+            const Vec3 toward = dir * -1.0f;
+            float t = 0.0f;
+            if (mf_raycast(ctx, &from.x, &toward.x, 6000.0f, &t))
+                hits.push_back(from + toward * t);
+        }
+        float reach = 0.0f;
+        for (const Vec3& h : hits)
+            reach = std::max(reach, std::sqrt(dot(h, h)));
+        EXPECT(hits.size() > 16);
+        EXPECT(reach <= 1001.0f);
+
+        int probes = 0;
+        const int violations = fractalViolations(ctx, std::max(reach, 100.0f), 1000, rng, probes);
+        int decided = 0;
+        const int wrong = hits.empty() ? 0 : wrongBoxes(ctx, hits.data(), static_cast<int>(hits.size()), 50.0f, 300, rng, decided);
+        if (violations || wrong)
+            std::printf("fractal preset %u: %d of %d probes break the bound, %d of %d decided boxes wrong\n", id,
+                        violations, probes, wrong, decided);
+        EXPECT(probes > 500);
+        EXPECT(violations == 0);
+        EXPECT(wrong == 0);
+        EXPECT(decided > 30);
+
+        if (!hits.empty()) {
+            const Vec3 h = hits[0];
+            const mf_mesh_params mp = {{h.x - 8.0f, h.y - 8.0f, h.z - 8.0f}, 0.5f, {32, 32, 32}};
+            mf_mesh* mesh = nullptr;
+            mf_mesh_data data{};
+            EXPECT(mf_mesh_region(ctx, &mp, &mesh) == MF_OK && mf_mesh_get(mesh, &data) == MF_OK);
+            EXPECT(data.vertex_count > 0);
+            int offSurface = 0;
+            for (uint32_t v = 0; v < data.vertex_count; ++v)
+                offSurface += std::fabs(sde(ctx, {data.positions[3 * v], data.positions[3 * v + 1],
+                                                  data.positions[3 * v + 2]})) > 0.5f;
+            EXPECT(offSurface == 0);
+            mf_mesh_destroy(mesh);
+        }
+    }
+
+    // Carves apply on top of a fractal, and clones keep it.
+    EXPECT(mf_fractal_preset(MF_FRACTAL_MANDELBOX, center, 1000.0f, &params, nullptr, 0, &count) == MF_ERROR_CAPACITY);
+    mf_fold steps[MF_MAX_FRACTAL_STEPS];
+    EXPECT(mf_fractal_preset(MF_FRACTAL_MANDELBOX, center, 1000.0f, &params, steps, count, &count) == MF_OK);
+    EXPECT(mf_set_fractal(ctx, &params, steps, count) == MF_OK);
+    const Vec3 down = normalize({-0.3f, -1.0f, -0.2f}); // off-axis: along an axis it grazes an edge
+    const Vec3 from = down * -3000.0f;
+    float t = 0.0f;
+    EXPECT(mf_raycast(ctx, &from.x, &down.x, 6000.0f, &t));
+    const Vec3 hit = from + down * t;
+    Vec3 inside = hit;
+    Rng rng;
+    for (int i = 0; i < 10000 && !(sde(ctx, inside) < 0.0f); ++i) // walls can be thin: look around for rock
+        inside = hit + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 5.0f;
+    EXPECT(sde(ctx, inside) < 0.0f);
+    const mf_carve dig = makeCarve(inside, 5.0f, MF_CARVE_SUBTRACT);
+    EXPECT(mf_carve_add(ctx, &dig) == MF_OK);
+    EXPECT(sde(ctx, inside) > 0.0f);
+    mf_context* clone = nullptr;
+    EXPECT(mf_clone(ctx, &clone) == MF_OK);
+    EXPECT(sde(clone, inside + Vec3{0.0f, -20.0f, 0.0f}) == sde(ctx, inside + Vec3{0.0f, -20.0f, 0.0f}));
+    mf_destroy(clone);
+    mf_carve_clear(ctx);
+
+    // Zero steps go back to the planet.
+    EXPECT(mf_set_fractal(ctx, nullptr, nullptr, 0) == MF_OK);
+    EXPECT(sde(ctx, planetProbe) == planetValue);
+    EXPECT(mf_get_fractal(ctx, &view) == MF_OK && view.step_count == 0);
+}
+
 void testParams(mf_context* ctx)
 {
     mf_planet_params p;
@@ -981,6 +1181,7 @@ int main()
     testMeshSkipsAndRejects(ctx);
     testCloneAndThreads(ctx);
     testParams(ctx);
+    testFractals(ctx);
     mf_destroy(ctx);
 
     if (failures == 0)

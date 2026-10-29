@@ -37,15 +37,40 @@ struct CarveGrid {
     }
 };
 
+// Storage behind mf_fractal_view and SdeFractal; empty steps mean the planet.
+struct Fractal {
+    mf_fractal_params params{};
+    std::vector<manifold::sde::SdeFractalStep> steps;
+
+    manifold::sde::SdeFractal view() const
+    {
+        return {steps.data(),
+                float3(params.center[0], params.center[1], params.center[2]),
+                params.scale,
+                params.bound_radius,
+                params.step_scale,
+                params.iterations,
+                params.head_count,
+                params.loop_count,
+                static_cast<uint32_t>(steps.size())};
+    }
+};
+
 } // namespace
 
 struct mf_context {
     manifold::sde::SdePlanet planet;
     std::vector<mf_carve> carves;
     CarveGrid grid;
+    Fractal fractal;
 };
 
 namespace {
+
+float evalWorld(const mf_context& ctx, float3 p)
+{
+    return manifold::sde::sdeWorld(ctx.planet, ctx.fractal.view(), p);
+}
 
 manifold::sde::SdePlanet toSde(const mf_planet_params& p)
 {
@@ -65,6 +90,14 @@ static_assert(offsetof(mf_carve, op) == offsetof(SdeCarve, op));
 static_assert(MF_CARVE_SUBTRACT == manifold::sde::kSdeCarveSubtract && MF_CARVE_ADD == manifold::sde::kSdeCarveAdd);
 static_assert(sizeof(mf_carve_cell) == sizeof(SdeCarveCell));
 static_assert(sizeof(mf_carve_cell) == 8);
+// So are the fractal's steps.
+static_assert(sizeof(mf_fractal_step) == sizeof(manifold::sde::SdeFractalStep));
+static_assert(sizeof(mf_fractal_step) == 32 && sizeof(mf_fold) == 32);
+static_assert(offsetof(mf_fractal_step, op) == offsetof(manifold::sde::SdeFractalStep, op));
+static_assert(offsetof(mf_fractal_step, k) == offsetof(manifold::sde::SdeFractalStep, k));
+static_assert(MF_FOLD_BOX == manifold::sde::kSdeFoldBox && MF_FOLD_REPEAT == manifold::sde::kSdeFoldRepeat
+              && MF_SHAPE_SPHERE == manifold::sde::kSdeShapeSphere
+              && MF_SHAPE_TETRAHEDRON == manifold::sde::kSdeShapeTetrahedron);
 
 // Carves spanning more cells than this go in the global list instead of
 // being copied into every cell.
@@ -201,10 +234,152 @@ bool isValid(const mf_carve& c)
         && c.reserved[1] == 0 && c.reserved[2] == 0;
 }
 
+bool isFinite3(const float v[3])
+{
+    return isFinite(v[0]) && isFinite(v[1]) && isFinite(v[2]);
+}
+
+bool positive3(const float v[3])
+{
+    return v[0] > 0.0f && v[1] > 0.0f && v[2] > 0.0f;
+}
+
+bool isShape(uint32_t op)
+{
+    return op == MF_SHAPE_SPHERE || op == MF_SHAPE_BOX || op == MF_SHAPE_TETRAHEDRON;
+}
+
+// Checks one step and prepares it for the shared code, which assumes
+// parameters are in range and does no trigonometry.
+bool prepareStep(const mf_fold& f, manifold::sde::SdeFractalStep& out)
+{
+    if (!isFinite3(f.v) || !isFinite3(f.u) || !isFinite(f.k))
+        return false;
+    out = {float3(f.v[0], f.v[1], f.v[2]), f.op, float3(f.u[0], f.u[1], f.u[2]), f.k};
+    switch (f.op) {
+    case MF_FOLD_ABS:
+    case MF_FOLD_MENGER:
+    case MF_FOLD_SIERPINSKI:
+        return true;
+    case MF_FOLD_PLANE: {
+        const float len = std::sqrt(f.v[0] * f.v[0] + f.v[1] * f.v[1] + f.v[2] * f.v[2]);
+        if (!(len > 0.0f) || !isFinite(len))
+            return false;
+        out.v = out.v * (1.0f / len);
+        out.k = f.k / len; // the same plane, with a unit normal
+        return true;
+    }
+    case MF_FOLD_BOX:
+        return positive3(f.v);
+    case MF_FOLD_SPHERE:
+        if (!(f.u[0] > 0.0f && f.u[0] <= f.u[1]))
+            return false;
+        out.u = float3(f.u[0] * f.u[0], f.u[1] * f.u[1], 0.0f);
+        return isFinite(out.u.y);
+    case MF_FOLD_SCALE_TRANSLATE:
+    case MF_FOLD_SCALE_ORIGIN:
+        return f.k != 0.0f;
+    case MF_FOLD_ROTATE_X:
+    case MF_FOLD_ROTATE_Y:
+    case MF_FOLD_ROTATE_Z:
+        out.u = float3(std::sin(f.k), std::cos(f.k), 0.0f);
+        return true;
+    case MF_FOLD_REPEAT:
+        return f.v[0] >= 0.0f && f.v[1] >= 0.0f && f.v[2] >= 0.0f;
+    case MF_SHAPE_SPHERE:
+    case MF_SHAPE_TETRAHEDRON:
+        return f.k > 0.0f;
+    case MF_SHAPE_BOX:
+        return positive3(f.u);
+    default:
+        return false;
+    }
+}
+
+bool isValid(const mf_fractal_params& p, uint32_t count)
+{
+    return isFinite3(p.center) && p.scale > 0.0f && isFinite(p.scale) && p.bound_radius >= 0.0f
+        && isFinite(p.bound_radius) && p.step_scale > 0.0f && p.step_scale <= 1.0f
+        && p.iterations <= MF_MAX_FRACTAL_ITERATIONS && p.head_count <= count && p.loop_count <= count - p.head_count;
+}
+
+// PySpace's demo scenes (ray_marcher_demo.py), in fractal units, with the
+// radius each fits inside, measured by casting rays at it from afar.
+struct Preset {
+    float extent;
+    uint32_t iterations;
+    std::vector<mf_fold> loop;
+    mf_fold shape;
+};
+
+mf_fold fold(mf_fold_op op, float x = 0.0f, float y = 0.0f, float z = 0.0f, float k = 0.0f)
+{
+    return {static_cast<uint32_t>(op), {x, y, z}, {0.0f, 0.0f, 0.0f}, k};
+}
+
+mf_fold scalar(mf_fold_op op, float k)
+{
+    return fold(op, 0.0f, 0.0f, 0.0f, k);
+}
+
+mf_fold sphereFold(float minRadius, float fixedRadius)
+{
+    mf_fold f = fold(MF_FOLD_SPHERE);
+    f.u[0] = minRadius;
+    f.u[1] = fixedRadius;
+    return f;
+}
+
+mf_fold box(float half)
+{
+    mf_fold f = fold(MF_SHAPE_BOX);
+    f.u[0] = f.u[1] = f.u[2] = half;
+    return f;
+}
+
+Preset preset(uint32_t id)
+{
+    constexpr float kPi = 3.14159265f;
+    switch (id) {
+    case MF_FRACTAL_MANDELBOX: // PySpace's sphere fold radii are squared: 0.5 and 1.0
+        return {10.6f, 16, {fold(MF_FOLD_BOX, 1.0f, 1.0f, 1.0f), sphereFold(std::sqrt(0.5f), 1.0f),
+                                  scalar(MF_FOLD_SCALE_ORIGIN, 2.0f)},
+                box(6.0f)};
+    case MF_FRACTAL_MENGER:
+        return {1.8f, 8, {fold(MF_FOLD_ABS), fold(MF_FOLD_MENGER), fold(MF_FOLD_SCALE_TRANSLATE, -2.0f, -2.0f, 0.0f, 3.0f),
+                                fold(MF_FOLD_PLANE, 0.0f, 0.0f, -1.0f, -1.0f)},
+                box(2.0f)};
+    case MF_FRACTAL_SIERPINSKI_TETRAHEDRON:
+        return {1.8f, 9, {fold(MF_FOLD_SIERPINSKI), fold(MF_FOLD_SCALE_TRANSLATE, -1.0f, -1.0f, -1.0f, 2.0f)},
+                scalar(MF_SHAPE_TETRAHEDRON, 1.0f)};
+    case MF_FRACTAL_MAUSOLEUM:
+        return {3.5f, 8, {fold(MF_FOLD_BOX, 0.34f, 0.34f, 0.34f), fold(MF_FOLD_MENGER),
+                                 fold(MF_FOLD_SCALE_TRANSLATE, -5.27f, -0.34f, 0.0f, 3.28f),
+                                 scalar(MF_FOLD_ROTATE_X, kPi / 2.0f)},
+                box(2.0f)};
+    case MF_FRACTAL_TREE_PLANET:
+        return {11.5f, 30, {scalar(MF_FOLD_ROTATE_Y, 0.44f), fold(MF_FOLD_ABS), fold(MF_FOLD_MENGER),
+                                  fold(MF_FOLD_SCALE_TRANSLATE, -2.0f, -4.8f, 0.0f, 1.3f),
+                                  fold(MF_FOLD_PLANE, 0.0f, 0.0f, -1.0f, 0.0f)},
+                box(4.8f)};
+    case MF_FRACTAL_SNOW_STADIUM:
+        return {15.0f, 30, {scalar(MF_FOLD_ROTATE_Y, 3.33f), fold(MF_FOLD_SIERPINSKI),
+                                  scalar(MF_FOLD_ROTATE_X, 0.15f), fold(MF_FOLD_MENGER),
+                                  fold(MF_FOLD_SCALE_TRANSLATE, -6.61f, -4.0f, -2.42f, 1.57f)},
+                box(4.8f)};
+    case MF_FRACTAL_BUTTERWEED_HILLS:
+        return {1.9f, 30, {fold(MF_FOLD_ABS), fold(MF_FOLD_SCALE_TRANSLATE, -1.0f, -0.5f, -0.2f, 1.5f),
+                                  scalar(MF_FOLD_ROTATE_X, 3.61f), scalar(MF_FOLD_ROTATE_Y, 2.03f)},
+                scalar(MF_SHAPE_SPHERE, 1.0f)};
+    default:
+        return {};
+    }
+}
+
 float evalSde(const mf_context& ctx, float3 p)
 {
     using namespace manifold::sde;
-    return sdeApplyCarveGrid(sdePlanet(ctx.planet, p), p, ctx.grid.view());
+    return sdeApplyCarveGrid(evalWorld(ctx, p), p, ctx.grid.view());
 }
 
 // With c the box centre and h its half-diagonal, every carve whose sphere
@@ -217,7 +392,7 @@ mf_box_class classifyBox(const mf_context& ctx, float3 lo, float3 hi)
     using namespace manifold::sde;
     const float3 c = (lo + hi) * 0.5f;
     const float h = length((hi - lo) * 0.5f);
-    float d = sdePlanet(ctx.planet, c);
+    float d = evalWorld(ctx, c);
 
     // Carves within h of c all overlap some cell of the cube [c - h, c + h],
     // so they're in those cells' lists or the global list. Walking the cells
@@ -729,6 +904,58 @@ mf_result mf_get_carve_grid(const mf_context* ctx, mf_carve_grid* out_grid)
                  {g.addMin.x, g.addMin.y, g.addMin.z},
                  {g.addMax.x, g.addMax.y, g.addMax.z}};
     return MF_OK;
+}
+
+mf_result mf_set_fractal(mf_context* ctx, const mf_fractal_params* params, const mf_fold* steps, uint32_t count)
+{
+    if (!ctx)
+        return MF_ERROR_INVALID_ARGUMENT;
+    if (count == 0) {
+        ctx->fractal = Fractal{};
+        return MF_OK;
+    }
+    if (!params || !steps || count > MF_MAX_FRACTAL_STEPS || !isValid(*params, count))
+        return MF_ERROR_INVALID_ARGUMENT;
+    try {
+        Fractal fractal{*params, std::vector<manifold::sde::SdeFractalStep>(count)};
+        bool anyShape = false;
+        for (uint32_t i = 0; i < count; ++i) {
+            if (!prepareStep(steps[i], fractal.steps[i]))
+                return MF_ERROR_INVALID_ARGUMENT;
+            anyShape = anyShape || isShape(steps[i].op);
+        }
+        if (!anyShape)
+            return MF_ERROR_INVALID_ARGUMENT;
+        ctx->fractal = std::move(fractal);
+    } catch (const std::bad_alloc&) {
+        return MF_ERROR_OUT_OF_MEMORY;
+    }
+    return MF_OK;
+}
+
+mf_result mf_get_fractal(const mf_context* ctx, mf_fractal_view* out_view)
+{
+    if (!ctx || !out_view)
+        return MF_ERROR_INVALID_ARGUMENT;
+    const Fractal& f = ctx->fractal;
+    *out_view = {reinterpret_cast<const mf_fractal_step*>(f.steps.data()), static_cast<uint32_t>(f.steps.size()),
+                 f.params};
+    return MF_OK;
+}
+
+mf_result mf_fractal_preset(uint32_t preset_id, const float center[3], float radius, mf_fractal_params* out_params,
+                            mf_fold* out_steps, uint32_t capacity, uint32_t* out_count)
+{
+    if (!center || !out_params || !out_count || (capacity > 0 && !out_steps) || preset_id >= MF_FRACTAL_PRESET_COUNT
+        || !isFinite3(center) || !(radius > 0.0f) || !isFinite(radius))
+        return MF_ERROR_INVALID_ARGUMENT;
+    const Preset p = preset(preset_id);
+    const uint32_t loop = static_cast<uint32_t>(p.loop.size());
+    *out_params = {{center[0], center[1], center[2]}, radius / p.extent, radius, 1.0f, p.iterations, 0, loop};
+    *out_count = loop + 1;
+    for (uint32_t i = 0; i < std::min(capacity, *out_count); ++i)
+        out_steps[i] = i < loop ? p.loop[i] : p.shape;
+    return capacity < *out_count ? MF_ERROR_CAPACITY : MF_OK;
 }
 
 } // extern "C"

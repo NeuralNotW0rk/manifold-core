@@ -104,6 +104,7 @@ Renderer::~Renderer()
             destroy(f.carveCells);
             destroy(f.carves);
             destroy(f.constants);
+            destroy(f.fractalSteps);
             vkDestroyFence(device_, f.inFlight, nullptr);
             vkDestroySemaphore(device_, f.imageAcquired, nullptr);
             vkDestroyCommandPool(device_, f.pool, nullptr);
@@ -504,7 +505,7 @@ void Renderer::destroy(UploadBuffer& b)
     b = UploadBuffer{};
 }
 
-void Renderer::drawFrame(const FrameConstants& constants, const mf_carve_grid& carveGrid)
+void Renderer::drawFrame(const FrameConstants& constants, const mf_carve_grid& carveGrid, const mf_fractal_view& fractal)
 {
     if (swapchainDirty_ && !recreateSwapchain())
         return;
@@ -522,6 +523,17 @@ void Renderer::drawFrame(const FrameConstants& constants, const mf_carve_grid& c
     frameConstants.listedCount = carveGrid.carve_count - carveGrid.global_count;
     std::copy_n(carveGrid.add_min, 3, frameConstants.addMin);
     std::copy_n(carveGrid.add_max, 3, frameConstants.addMax);
+    const mf_fractal_params& fp = fractal.params;
+    frameConstants.fractalSteps =
+        upload(f.fractalSteps, fractal.steps, fractal.step_count * sizeof(mf_fractal_step));
+    frameConstants.fractalStepCount = fractal.step_count;
+    frameConstants.fractalHeadCount = fp.head_count;
+    frameConstants.fractalLoopCount = fp.loop_count;
+    frameConstants.fractalIterations = fp.iterations;
+    std::copy_n(fp.center, 3, frameConstants.fractalCenter);
+    frameConstants.fractalScale = fp.scale;
+    frameConstants.fractalBoundRadius = fp.bound_radius;
+    frameConstants.fractalStepScale = fp.step_scale;
 
     uint32_t imageIndex = 0;
     const VkResult acquired = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.imageAcquired,

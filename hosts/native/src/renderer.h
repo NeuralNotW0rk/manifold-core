@@ -22,8 +22,8 @@ public:
     Renderer& operator=(const Renderer&) = delete;
 
     void onResize() { swapchainDirty_ = true; }
-    // The renderer copies the grid, so it may change after this returns.
-    void drawFrame(const FrameConstants& constants, const mf_carve_grid& carveGrid);
+    // The renderer copies the grid and fractal, so they may change after this returns.
+    void drawFrame(const FrameConstants& constants, const mf_carve_grid& carveGrid, const mf_fractal_view& fractal);
 
     float aspect() const;
     const char* deviceName() const { return deviceName_.data(); }
@@ -46,11 +46,13 @@ private:
         VkSemaphore imageAcquired = VK_NULL_HANDLE;
         VkFence inFlight = VK_NULL_HANDLE;
 
-        // This frame's constants and copy of the carve grid, one set per frame
-        // in flight so uploading never races a frame the GPU is still drawing.
+        // This frame's constants and copies of the carve grid and fractal, one
+        // set per frame in flight so uploading never races a frame the GPU is
+        // still drawing.
         UploadBuffer constants;
         UploadBuffer carveCells;
         UploadBuffer carves;
+        UploadBuffer fractalSteps;
     };
 
     void createInstance();

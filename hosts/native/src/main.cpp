@@ -11,8 +11,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
+#include <iterator>
 #include <memory>
 #include <stdexcept>
 
@@ -131,15 +134,42 @@ bool carveThrough(const Camera& cam, mf_context* manifold, float aspect, float n
     return mf_carve_add(manifold, &carve) == MF_OK;
 }
 
-// Puts the camera kSpawnHeight above the ground straight up from the planet centre.
-void spawn(Camera& cam, const mf_context* manifold, const mf_planet_params& planet)
+// Puts the camera kSpawnHeight above the ground roughly straight up from the
+// planet centre, casting down from outerRadius (beyond all the ground).
+void spawn(Camera& cam, const mf_context* manifold, const mf_planet_params& planet, float outerRadius)
 {
-    const Vec3 up{0.0f, 1.0f, 0.0f};
-    const Vec3 above = centerOf(planet) + up * (planet.radius + planet.amplitude + kSpawnHeight);
+    const Vec3 up = normalize({0.05f, 1.0f, 0.03f}); // just off the axis, which fractals often only graze
+    const Vec3 above = centerOf(planet) + up * (outerRadius + kSpawnHeight);
     float t = 0.0f;
-    raycast(manifold, above, up * -1.0f, planet.amplitude + kSpawnHeight, t);
+    if (!raycast(manifold, above, up * -1.0f, 2.0f * outerRadius, t))
+        t = kSpawnHeight;
     cam.position = above + up * (kSpawnHeight - t);
     cam.align(up);
+}
+
+// The world: -1 for the planet, else an mf_fractal_preset_id.
+constexpr const char* kWorldNames[] = {"planet", "Mandelbox", "Menger sponge", "Sierpinski tetrahedron",
+                                       "mausoleum", "tree planet", "snow stadium", "butterweed hills"};
+static_assert(std::size(kWorldNames) == MF_FRACTAL_PRESET_COUNT + 1);
+
+// Switches the world, clears the carves and respawns the camera on it.
+void setWorld(int world, Camera& cam, mf_context* manifold, const mf_planet_params& planet)
+{
+    mf_carve_clear(manifold);
+    float outer = planet.radius + planet.amplitude;
+    if (world < 0) {
+        mf_set_fractal(manifold, nullptr, nullptr, 0);
+    } else {
+        mf_fractal_params params;
+        mf_fold steps[MF_MAX_FRACTAL_STEPS];
+        uint32_t count = 0;
+        mf_fractal_preset(static_cast<uint32_t>(world), planet.center, planet.radius, &params, steps,
+                          MF_MAX_FRACTAL_STEPS, &count);
+        mf_set_fractal(manifold, &params, steps, count);
+        outer = params.bound_radius;
+    }
+    spawn(cam, manifold, planet, outer);
+    SDL_Log("world: %s", kWorldNames[world + 1]);
 }
 
 void move(Camera& cam, float dt)
@@ -165,7 +195,7 @@ void keepAboveGround(Camera& cam, const mf_context* manifold)
         cam.position = cam.position + cam.up * (kEyeHeight - t);
 }
 
-int run()
+int run(int startWorld)
 {
     mf_context* manifold = nullptr;
     if (mf_create(nullptr, &manifold) != MF_OK)
@@ -185,7 +215,8 @@ int run()
     mf_get_planet_params(manifold, &planet);
 
     Camera cam;
-    spawn(cam, manifold, planet);
+    int world = startWorld;
+    setWorld(world, cam, manifold, planet);
 
     const Uint64 start = SDL_GetTicksNS();
     Uint64 last = start;
@@ -238,6 +269,10 @@ int run()
                     planet.seed += 1;
                     mf_set_planet_params(manifold, &planet);
                     SDL_Log("seed %u", planet.seed);
+                } else if (e.key.scancode == SDL_SCANCODE_F) {
+                    // Next world: the planet, then each fractal preset.
+                    world = (world + 2) % (MF_FRACTAL_PRESET_COUNT + 1) - 1;
+                    setWorld(world, cam, manifold, planet);
                 } else if (e.key.scancode == SDL_SCANCODE_C) {
                     mf_carve_clear(manifold);
                     SDL_Log("carves cleared");
@@ -271,13 +306,16 @@ int run()
         const float time = static_cast<float>(now - start) * 1e-9f;
         mf_carve_grid carveGrid;
         mf_get_carve_grid(manifold, &carveGrid);
-        renderer.drawFrame(buildFrameConstants(cam, planet, renderer.aspect(), time), carveGrid);
+        mf_fractal_view fractal;
+        mf_get_fractal(manifold, &fractal);
+        renderer.drawFrame(buildFrameConstants(cam, planet, renderer.aspect(), time), carveGrid, fractal);
 
         ++fpsFrames;
         if (now - fpsWindowStart >= 500'000'000) {
             const double fps = fpsFrames * 1e9 / static_cast<double>(now - fpsWindowStart);
             char title[128];
-            std::snprintf(title, sizeof(title), "Manifold | %.0f fps | seed %u", fps, planet.seed);
+            std::snprintf(title, sizeof(title), "Manifold | %.0f fps | %s | seed %u", fps, kWorldNames[world + 1],
+                          planet.seed);
             SDL_SetWindowTitle(window, title);
             fpsWindowStart = now;
             fpsFrames = 0;
@@ -288,15 +326,20 @@ int run()
 
 } // namespace
 
-int main(int, char**)
+// Optional argument: --world N starts on world N (see kWorldNames; -1 is the planet).
+int main(int argc, char** argv)
 {
+    int startWorld = -1;
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::strcmp(argv[i], "--world") == 0)
+            startWorld = std::clamp(std::atoi(argv[i + 1]), -1, static_cast<int>(MF_FRACTAL_PRESET_COUNT) - 1);
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         SDL_Log("SDL_Init: %s", SDL_GetError());
         return 1;
     }
     int code = 1;
     try {
-        code = run();
+        code = run(startWorld);
     } catch (const std::exception& e) {
         SDL_Log("fatal: %s", e.what());
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Manifold", e.what(), nullptr);

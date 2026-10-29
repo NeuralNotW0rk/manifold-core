@@ -20,6 +20,17 @@ SdeCarve sdeLoadCarve(SdeCarveGrid grid, uint index) { return grid.carves[index]
 
 #include "sde_carve_grid.h"
 
+struct SdeFractal
+{
+    SdeFractalStep* steps;
+    uint headCount; uint loopCount;
+    float3 center; float scale;
+    float boundRadius; float stepScale; uint iterations; uint stepCount;
+};
+SdeFractalStep sdeLoadFractalStep(SdeFractal fractal, uint index) { return fractal.steps[index]; }
+
+#include "sde_fractal.h"
+
 // Must match FrameConstants in hosts/native/src/frame_constants.h.
 struct FrameConstants
 {
@@ -29,6 +40,7 @@ struct FrameConstants
     float3 cameraUp;      uint maxSteps;
     SdeCarveGrid carveGrid; // pointers are buffer device addresses
     SdePlanet planet;
+    SdeFractal fractal;
 };
 
 // Push constants hold only the address of this frame's FrameConstants, so
@@ -66,7 +78,7 @@ VSOut vsMain(uint vertexId : SV_VertexID)
 // Same field as evalSde in manifold/src/manifold.cpp.
 float map(float3 p)
 {
-    return sdeApplyCarveGrid(sdePlanet(pc.planet, p), p, pc.carveGrid);
+    return sdeApplyCarveGrid(sdeWorld(pc.planet, pc.fractal, p), p, pc.carveGrid);
 }
 
 float3 calcNormal(float3 p, float t)

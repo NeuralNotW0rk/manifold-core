@@ -53,6 +53,7 @@ add_custom_target(manifold_godot_shared_shaders ALL
   COMMAND ${CMAKE_COMMAND} -E make_directory ${godot_shared_dir}
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MANIFOLD_SHARED_DIR}/sde_terrain.h ${godot_shared_dir}/sde_terrain.gdshaderinc
   COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MANIFOLD_SHARED_DIR}/sde_carve_grid.h ${godot_shared_dir}/sde_carve_grid.gdshaderinc
+  COMMAND ${CMAKE_COMMAND} -E copy_if_different ${MANIFOLD_SHARED_DIR}/sde_fractal.h ${godot_shared_dir}/sde_fractal.gdshaderinc
   VERBATIM
 )
 add_dependencies(manifold_godot manifold_godot_shared_shaders)

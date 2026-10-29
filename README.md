@@ -95,6 +95,7 @@ dig, right click to fill, Esc to release the mouse.
 | Left Shift | Move faster |
 | Left click | Dig a hole where you point (screen centre while looking) |
 | Shift + left click | Fill a mound of rock where you point |
+| F | Next world: the planet, then each fractal preset (`--world N` starts on one) |
 | C | Clear carves |
 | N | Scatter 25 carves over the ground on screen (stress test) |
 | R | Next terrain seed |
@@ -115,4 +116,8 @@ for an engine-agnostic core, with an engine spike added before ML.
    job thread ✓ (done in the Godot host, step 4)
 4. Engine spike: Godot host with mesh collision (Jolt) ✓, the planet raymarched
    from the shared headers ✓, and remeshing on a worker thread ✓
-5. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk
+5. Fractals: folds composed as data after PySpace (`mf_set_fractal`, `sde_fractal.h`),
+   with its demo scenes as presets ✓; specialised shaders, since interpreting the
+   steps on the GPU is several times slower than compiling them in; then hybrids
+   with the planet
+6. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

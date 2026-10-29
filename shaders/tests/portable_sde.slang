@@ -23,10 +23,29 @@ SdeCarve sdeLoadCarve(SdeCarveGrid grid, uint index) { return gCarves[index]; }
 
 #include "sde_carve_grid.h"
 
+StructuredBuffer<SdeFractalStep> gFractalSteps;
+
+struct SdeFractal
+{
+    float3 center;
+    float scale;
+    float boundRadius;
+    float stepScale;
+    uint iterations;
+    uint headCount;
+    uint loopCount;
+    uint stepCount;
+};
+
+SdeFractalStep sdeLoadFractalStep(SdeFractal fractal, uint index) { return gFractalSteps[index]; }
+
+#include "sde_fractal.h"
+
 struct Params
 {
     SdePlanet planet;
     SdeCarveGrid carveGrid;
+    SdeFractal fractal;
 };
 ConstantBuffer<Params> gParams;
 StructuredBuffer<float3> gPoints;
@@ -37,5 +56,5 @@ RWStructuredBuffer<float> gDistances;
 void main(uint3 id : SV_DispatchThreadID)
 {
     float3 p = gPoints[id.x];
-    gDistances[id.x] = sdeApplyCarveGrid(sdePlanet(gParams.planet, p), p, gParams.carveGrid);
+    gDistances[id.x] = sdeApplyCarveGrid(sdeWorld(gParams.planet, gParams.fractal, p), p, gParams.carveGrid);
 }

@@ -194,4 +194,15 @@ SDE_FN uint sdeCarveSlot(int ix, int iy, int iz, uint cellMask)
     return sdeHash(uint(ix) * 0x9e3779b1u ^ uint(iy) * 0x85ebca77u ^ uint(iz) * 0xc2b2ae3du) & cellMask;
 }
 
+// One step of a fractal (see sde_fractal.h). Mirrors mf_fractal_step in
+// manifold.h: an mf_fold with its parameters prepared on the CPU, so the
+// inner loop needs no trigonometry. 32 bytes with no implicit padding.
+struct SdeFractalStep
+{
+    float3 v;
+    uint op;
+    float3 u;
+    float k;
+};
+
 #endif // SDE_TERRAIN_H
