@@ -134,6 +134,17 @@ fit between the samples (narrower than about 1.4 m at 0.5 m cells) are filled
 in for collision while the raymarcher still draws them. 0, the default,
 proves everything.
 
+Fractals have detail at every scale, and drawing or meshing all of it
+wastes time on features too small to see and makes them sparkle. With a
+`detail` (`sdeWorld`'s last argument, `mf_mesh_params.detail`,
+`mf_sde_eval_detail`), a fractal's loop stops once the features it adds are
+smaller than that many metres, blending its last two levels so the surface
+changes smoothly as detail does. ManifoldWorld's `draw_detail` sets it to a
+pixel's footprint along each ray (1 pixel by default), and `mesh_detail` to a
+multiple of the cell size (1 by default). In the caves inside Mandelbox and
+the snow stadium this meshes 2.4x faster at 0.5 m cells and draws about 30%
+faster; Butterweed, which shrinks only 1.5x per pass, gains 1.2-1.4x.
+
 Fractals reach shaders in one of two ways (see `manifold/shared/sde_fractal.h`):
 `sde_fractal_interpreter.h` reads the steps from a buffer and runs any fractal
 without recompiling, while `mf_fractal_source` writes the same calls with the
@@ -180,5 +191,6 @@ for an engine-agnostic core, with an engine spike added before ML.
    fractals authored as Godot resources and edited live ✓; combined with the planet
    (replace, union, subtract, intersect, rounded joins) ✓; Voronoi regions, each
    the planet or its own copy of the fractal (turned, scaled, anchored by seed),
-   morphing across bands ✓; next, fold parameters varying by region within ranges
+   morphing across bands ✓; detail by distance (iterations stop at a pixel's or a
+   cell's size, blending levels) ✓; next, lighting the caves inside fractals
 6. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

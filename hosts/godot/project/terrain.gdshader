@@ -35,6 +35,10 @@ uniform vec3 carve_add_max = vec3(-1.0);
 
 uniform int max_steps = 256;
 uniform float max_distance = 20000.0;
+// Fractal features smaller than this many pixels are left out (see
+// sde_fractal.h), which keeps them from sparkling and saves iterations far
+// away; 0 draws every iteration everywhere. ManifoldWorld.draw_detail sets it.
+uniform float detail_pixels = 1.0;
 
 struct SdeCarveGrid
 {
@@ -112,7 +116,7 @@ struct SdeFractal
 // MANIFOLD_FRACTAL_BEGIN
 // ManifoldWorld replaces everything between these markers with the current
 // fractal's steps baked in (mf_fractal_source) whenever the world changes.
-SDE_FN float sdeFractalUnits(SdeFractal fractal, vec3 origin)
+SDE_FN float sdeFractalUnits(SdeFractal fractal, vec3 origin, float detail)
 {
     return 1.0e20;
 }
@@ -120,7 +124,8 @@ SDE_FN float sdeFractalUnits(SdeFractal fractal, vec3 origin)
 
 #include "res://shared/sde_world.gdshaderinc"
 
-float map(vec3 p)
+// detail: metres, as in sde_world.h.
+float map(vec3 p, float detail)
 {
     SdePlanet planet = SdePlanet(planet_center, planet_radius, planet_amplitude, planet_frequency,
                                  uint(planet_octaves), uint(planet_seed));
@@ -132,14 +137,14 @@ float map(vec3 p)
                                     fractal_region_transition, uint(fractal_region_seed), fractal_region_jitter,
                                     fractal_region_warp, fractal_region_warp_size, uint(fractal_region_anchor),
                                     fractal_region_rotation, fractal_region_scale_range);
-    return sdeApplyCarveGrid(sdeWorld(planet, fractal, p), p, grid);
+    return sdeApplyCarveGrid(sdeWorld(planet, fractal, p, detail), p, grid);
 }
 
-vec3 sde_normal(vec3 p, float e)
+vec3 sde_normal(vec3 p, float e, float detail)
 {
     vec2 k = vec2(1.0, -1.0);
-    return normalize(k.xyy * map(p + k.xyy * e) + k.yyx * map(p + k.yyx * e)
-                   + k.yxy * map(p + k.yxy * e) + k.xxx * map(p + k.xxx * e));
+    return normalize(k.xyy * map(p + k.xyy * e, detail) + k.yyx * map(p + k.yyx * e, detail)
+                   + k.yxy * map(p + k.yxy * e, detail) + k.xxx * map(p + k.xxx * e, detail));
 }
 
 void vertex()
@@ -154,10 +159,14 @@ void fragment()
     vec4 view = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, 1.0, 1.0);
     vec3 rd = normalize((INV_VIEW_MATRIX * vec4(normalize(view.xyz / view.w), 0.0)).xyz);
 
+    // A pixel's footprint per metre along the ray, so detail is a pixel's
+    // width wherever the ray is.
+    // (Godot flips y for Vulkan, so the matrix entry is negative.)
+    float footprint = detail_pixels * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
     float t = 0.0;
     bool hit = false;
     for (int i = 0; i < max_steps && t < max_distance; i++) {
-        float d = map(ro + rd * t);
+        float d = map(ro + rd * t, footprint * t);
         if (d < sdeHitThreshold(t)) {
             hit = true;
             break;
@@ -170,7 +179,7 @@ void fragment()
         discard;
 
     vec3 p = ro + rd * t;
-    vec3 n = sde_normal(p, 0.001 * t + 0.01);
+    vec3 n = sde_normal(p, 0.001 * t + 0.01, footprint * t);
     vec3 up = normalize(p - planet_center);
     float flatness = dot(n, up);
     float height = clamp((length(p - planet_center) - planet_radius) / max(planet_amplitude, 1.0), 0.0, 1.0);

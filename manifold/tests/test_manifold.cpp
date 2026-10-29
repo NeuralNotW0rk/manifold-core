@@ -1255,6 +1255,11 @@ void testFractals(mf_context* ctx)
     EXPECT(source.find("z = sdeFoldScaleOrigin(z, 2.0f, origin);") != std::string::npos);
     EXPECT(source.find("z = sdeShapeBox(z, float3(0.0f, 0.0f, 0.0f), float3(6.0f, 6.0f, 6.0f));")
            != std::string::npos);
+    // ...stopping for detail, and blending the coarse level's shape in.
+    EXPECT(source.find("if (sdeFractalStops(z, detail) == 1u)") != std::string::npos);
+    EXPECT(source.find("coarse = sdeShapeBox(coarse, float3(0.0f, 0.0f, 0.0f), float3(6.0f, 6.0f, 6.0f));")
+           != std::string::npos);
+    EXPECT(source.find("return sdeFractalBlend(coarse.d, z.d, coarseW, fineW, detail);") != std::string::npos);
     uint32_t length = 0;
     char tiny[8] = "intact";
     EXPECT(mf_fractal_source(ctx, tiny, sizeof(tiny), &length) == MF_ERROR_CAPACITY);
@@ -1355,6 +1360,117 @@ float landing(const mf_context* ctx, Vec3 center, Vec3 dir, float from = 6000.0f
     if (!mf_raycast(ctx, &origin.x, &toward.x, from, &t))
         return -1.0f;
     return from - t;
+}
+
+// Detail by distance, on a 1 km Menger sponge: its loop triples w every
+// pass, so blended levels change smoothly with detail, and each coarser
+// level only adds rock.
+void testDetail(mf_context* ctx)
+{
+    const float center[3] = {0.0f, 0.0f, 0.0f};
+    mf_fractal_params params;
+    mf_fold steps[MF_MAX_FRACTAL_STEPS];
+    uint32_t count = 0;
+    EXPECT(mf_fractal_preset(MF_FRACTAL_MENGER, center, 1000.0f, &params, steps, MF_MAX_FRACTAL_STEPS, &count)
+           == MF_OK);
+    EXPECT(mf_set_fractal(ctx, &params, steps, count) == MF_OK);
+    Rng rng;
+    std::vector<Vec3> near;
+    while (near.size() < 300) {
+        const Vec3 p = Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 600.0f;
+        const float d = sde(ctx, p);
+        if (std::fabs(d) < 20.0f && std::fabs(d) > 0.001f)
+            near.push_back(p);
+    }
+
+    // Detail 0 is full detail, and batches match single points exactly.
+    int differ = 0;
+    for (const Vec3& p : near)
+        differ += mf_sde_eval_detail(ctx, p.x, p.y, p.z, 0.0f) != sde(ctx, p);
+    EXPECT(differ == 0);
+    const auto batchDiffers = [&](float detail) {
+        std::vector<float> batch(near.size());
+        if (mf_sde_eval_batch_detail(ctx, &near[0].x, static_cast<uint32_t>(near.size()), detail, batch.data())
+            != MF_OK)
+            return static_cast<int>(near.size());
+        int n = 0;
+        for (size_t i = 0; i < near.size(); ++i) {
+            const float single = mf_sde_eval_detail(ctx, near[i].x, near[i].y, near[i].z, detail);
+            n += std::memcmp(&single, &batch[i], sizeof(float)) != 0;
+        }
+        return n;
+    };
+    EXPECT(batchDiffers(0.7f) == 0);
+    EXPECT(batchDiffers(25.0f) == 0);
+
+    // Sweeping detail 2% at a time through about six levels, the estimate
+    // never jumps: no step changes it by more than a small part of its
+    // whole range over the sweep.
+    int jumps = 0;
+    for (size_t i = 0; i < 60; ++i) {
+        const Vec3 p = near[i];
+        float prev = mf_sde_eval_detail(ctx, p.x, p.y, p.z, 0.05f);
+        float lo = prev, hi = prev, maxStep = 0.0f;
+        for (float detail = 0.05f * 1.02f; detail < 150.0f; detail *= 1.02f) {
+            const float d = mf_sde_eval_detail(ctx, p.x, p.y, p.z, detail);
+            maxStep = std::max(maxStep, std::fabs(d - prev));
+            lo = std::min(lo, d);
+            hi = std::max(hi, d);
+            prev = d;
+        }
+        jumps += maxStep > 0.12f * (hi - lo) + 1e-3f;
+    }
+    EXPECT(jumps == 0);
+
+    // Coarser levels of the sponge only fill holes in: rock stays rock.
+    int lostRock = 0, changed = 0;
+    for (const Vec3& p : near) {
+        const float coarse = mf_sde_eval_detail(ctx, p.x, p.y, p.z, 30.0f);
+        changed += coarse != sde(ctx, p);
+        if (sde(ctx, p) < -0.001f)
+            lostRock += coarse > 0.0f;
+    }
+    EXPECT(lostRock == 0 && changed > 200);
+
+    // At a fixed detail the estimate is still conservative.
+    int violations = 0;
+    for (const Vec3& p : near) {
+        const float d = mf_sde_eval_detail(ctx, p.x, p.y, p.z, 2.0f);
+        if (std::fabs(d) < 0.001f)
+            continue;
+        for (int j = 0; j < 16; ++j) {
+            const Vec3 q = p + rng.direction() * (std::fabs(d) * 0.999f * rng.next());
+            const float dq = mf_sde_eval_detail(ctx, q.x, q.y, q.z, 2.0f);
+            violations += (d > 0.0f && dq < 0.0f) || (d < 0.0f && dq > 0.0f);
+        }
+    }
+    EXPECT(violations == 0);
+
+    // Regions pass detail to every copy, in batches too.
+    params.regions = {};
+    mf_default_region_params(&params.regions);
+    params.regions.size = 400.0f;
+    params.regions.transition = 15.0f;
+    params.regions.warp = 0.0f;
+    params.regions.rotation = 1.0f;
+    EXPECT(mf_set_fractal(ctx, &params, steps, count) == MF_OK);
+    EXPECT(batchDiffers(0.7f) == 0);
+    params.regions = {};
+    EXPECT(mf_set_fractal(ctx, &params, steps, count) == MF_OK);
+
+    // The mesher meshes at a detail, and rejects bad ones.
+    const Vec3 at = near[0];
+    mf_mesh_params mp = {{at.x - 8.0f, at.y - 8.0f, at.z - 8.0f}, 0.5f, {32, 32, 32}, 0, 0.5f};
+    EXPECT(meshVertexCount(ctx, mp) > 0);
+    mf_mesh* mesh = nullptr;
+    for (float bad : {-1.0f, NAN, INFINITY}) {
+        mp.detail = bad;
+        EXPECT(mf_mesh_region(ctx, &mp, &mesh) == MF_ERROR_INVALID_ARGUMENT && !mesh);
+    }
+    float out = 0.0f;
+    EXPECT(mf_sde_eval_batch_detail(ctx, &at.x, 1, -1.0f, &out) == MF_ERROR_INVALID_ARGUMENT);
+
+    EXPECT(mf_set_fractal(ctx, nullptr, nullptr, 0) == MF_OK);
 }
 
 // Regions: a sphere fractal 60 m above the planet's peaks, so fractal
@@ -1615,6 +1731,7 @@ int main(int argc, char** argv)
     testFractals(ctx);
     testCombine(ctx);
     testRegions(ctx);
+    testDetail(ctx);
     mf_destroy(ctx);
 
     if (failures == 0)

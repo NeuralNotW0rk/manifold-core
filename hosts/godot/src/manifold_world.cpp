@@ -109,6 +109,7 @@ void ManifoldWorld::update_raymarch_material()
     mf_planet_params planet{};
     mf_get_planet_params(context_, &planet);
     auto& m = *draw_material_.ptr();
+    m.set_shader_parameter("detail_pixels", draw_detail_);
     m.set_shader_parameter("planet_center", Vector3(planet.center[0], planet.center[1], planet.center[2]));
     m.set_shader_parameter("planet_radius", planet.radius);
     m.set_shader_parameter("planet_amplitude", planet.amplitude);
@@ -367,6 +368,7 @@ std::unique_ptr<ManifoldWorld::MeshJob> ManifoldWorld::make_job(const Vector3& c
     job->params.cell_size = cell_size_;
     job->params.cells[0] = job->params.cells[1] = job->params.cells[2] = static_cast<uint32_t>(cells_);
     job->params.interior_spacing = static_cast<uint32_t>(interior_spacing_);
+    job->params.detail = mesh_detail_ * cell_size_;
     job->center = center;
     return job;
 }
@@ -534,6 +536,18 @@ void ManifoldWorld::set_interior_spacing(int spacing)
     dirty_ = true;
 }
 
+void ManifoldWorld::set_mesh_detail(float cells)
+{
+    mesh_detail_ = std::max(cells, 0.0f);
+    dirty_ = true;
+}
+
+void ManifoldWorld::set_draw_detail(float pixels)
+{
+    draw_detail_ = std::max(pixels, 0.0f);
+    update_raymarch_material();
+}
+
 void ManifoldWorld::set_material(const godot::Ref<godot::Material>& material)
 {
     material_ = material;
@@ -584,6 +598,10 @@ void ManifoldWorld::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_cells"), &ManifoldWorld::get_cells);
     ClassDB::bind_method(D_METHOD("set_interior_spacing", "spacing"), &ManifoldWorld::set_interior_spacing);
     ClassDB::bind_method(D_METHOD("get_interior_spacing"), &ManifoldWorld::get_interior_spacing);
+    ClassDB::bind_method(D_METHOD("set_mesh_detail", "cells"), &ManifoldWorld::set_mesh_detail);
+    ClassDB::bind_method(D_METHOD("get_mesh_detail"), &ManifoldWorld::get_mesh_detail);
+    ClassDB::bind_method(D_METHOD("set_draw_detail", "pixels"), &ManifoldWorld::set_draw_detail);
+    ClassDB::bind_method(D_METHOD("get_draw_detail"), &ManifoldWorld::get_draw_detail);
     ClassDB::bind_method(D_METHOD("set_material", "material"), &ManifoldWorld::set_material);
     ClassDB::bind_method(D_METHOD("get_material"), &ManifoldWorld::get_material);
     ClassDB::bind_method(D_METHOD("set_raymarch_material", "material"), &ManifoldWorld::set_raymarch_material);
@@ -606,6 +624,10 @@ void ManifoldWorld::_bind_methods()
                  "get_cells");
     ADD_PROPERTY(PropertyInfo(Variant::INT, "interior_spacing", godot::PROPERTY_HINT_RANGE, "0,4,1"),
                  "set_interior_spacing", "get_interior_spacing");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "mesh_detail", godot::PROPERTY_HINT_RANGE, "0,4,0.1,suffix:cells"),
+                 "set_mesh_detail", "get_mesh_detail");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "draw_detail", godot::PROPERTY_HINT_RANGE, "0,8,0.1,suffix:px"),
+                 "set_draw_detail", "get_draw_detail");
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", godot::PROPERTY_HINT_RESOURCE_TYPE, "Material"),
                  "set_material", "get_material");
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "raymarch_material", godot::PROPERTY_HINT_RESOURCE_TYPE,

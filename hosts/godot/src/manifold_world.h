@@ -85,6 +85,15 @@ public:
     // from samples that many cells apart, losing pockets that fit between.
     void set_interior_spacing(int spacing);
     int get_interior_spacing() const { return interior_spacing_; }
+    // Fractal features smaller than this many mesh cells are left out of the
+    // collision mesh (mf_mesh_params.detail), which meshes faster; 0 keeps
+    // every iteration.
+    void set_mesh_detail(float cells);
+    float get_mesh_detail() const { return mesh_detail_; }
+    // Fractal features smaller than this many pixels are left out of the
+    // raymarched view; 0 draws every iteration everywhere.
+    void set_draw_detail(float pixels);
+    float get_draw_detail() const { return draw_detail_; }
     void set_material(const godot::Ref<godot::Material>& material);
     godot::Ref<godot::Material> get_material() const { return material_; }
     void set_raymarch_material(const godot::Ref<godot::ShaderMaterial>& material);
@@ -128,6 +137,8 @@ private:
     float cell_size_ = 0.5f;
     int cells_ = 64;
     int interior_spacing_ = 0;
+    float mesh_detail_ = 1.0f;
+    float draw_detail_ = 1.0f;
     godot::Ref<godot::Material> material_;
     godot::Ref<godot::ShaderMaterial> raymarch_material_; // as set; never modified
     godot::Ref<godot::ShaderMaterial> draw_material_;     // the copy the quad draws with

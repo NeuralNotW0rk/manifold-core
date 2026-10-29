@@ -10,7 +10,10 @@
 //                       uint regionSeed; float regionJitter; float regionWarp; float regionWarpSize;
 //                       uint regionAnchor; float regionRotation; float regionScaleRange; };
 //
-// stepCount 0 means the world is the planet alone.
+// stepCount 0 means the world is the planet alone. Functions taking detail
+// leave out fractal features smaller than that many metres (0 keeps them
+// all; see sde_fractal.h): a raymarcher passes a pixel's footprint, a
+// mesher its cell size.
 #ifndef SDE_WORLD_H
 #define SDE_WORLD_H
 
@@ -67,6 +70,12 @@ SDE_FN float3 sdeFractalLocal(SdeFractalFrame frame, float3 p)
     return float3(dot(frame.ax, d), dot(frame.ay, d), dot(frame.az, d)) * (1.0f / frame.scale);
 }
 
+// detail in a copy's fractal units.
+SDE_FN float sdeFractalDetail(SdeFractalFrame frame, float detail)
+{
+    return detail * (1.0f / frame.scale);
+}
+
 SDE_FN float sdeFractalMetres(SdeFractal fractal, SdeFractalFrame frame, float units, float toBound)
 {
     float d = units * frame.scale * fractal.stepScale;
@@ -76,12 +85,13 @@ SDE_FN float sdeFractalMetres(SdeFractal fractal, SdeFractalFrame frame, float u
 }
 
 // Distance estimate to a copy of the fractal, in metres.
-SDE_FN float sdeFractalIn(SdeFractal fractal, SdeFractalFrame frame, float3 p)
+SDE_FN float sdeFractalIn(SdeFractal fractal, SdeFractalFrame frame, float3 p, float detail)
 {
     float toBound = sdeFractalToBound(frame, p);
     if (toBound > sdeFractalSkipDistance(frame))
         return toBound; // the fractal lies inside the bound, so it's at least this far
-    return sdeFractalMetres(fractal, frame, sdeFractalUnits(fractal, sdeFractalLocal(frame, p)), toBound);
+    float units = sdeFractalUnits(fractal, sdeFractalLocal(frame, p), sdeFractalDetail(frame, detail));
+    return sdeFractalMetres(fractal, frame, units, toBound);
 }
 
 // Combine ops, mirroring mf_combine_op in manifold.h.
@@ -594,7 +604,7 @@ SDE_FN SdeRegionMember sdeRegionMemberAt(SdeFractal fractal, SdeRegionQuery r, u
 
 // sdeWorld with regions, from a point's own region and the members near it.
 // The own region is summed first, then the members in search order.
-SDE_FN float sdeRegions(SdePlanet planet, SdeFractal fractal, float3 p)
+SDE_FN float sdeRegions(SdePlanet planet, SdeFractal fractal, float3 p, float detail)
 {
     // Each region's distance, and the planet's, is evaluated only when it
     // can matter: far from a band, only the point's own region's.
@@ -610,7 +620,7 @@ SDE_FN float sdeRegions(SdePlanet planet, SdeFractal fractal, float3 p)
     }
     float copy = 0.0f;
     if (frame.filled == 1u)
-        copy = sdeFractalIn(fractal, frame, p);
+        copy = sdeFractalIn(fractal, frame, p, detail);
     float own = sdeRegionDistance(fractal, frame, a, copy);
     SdeRegionSum s = sdeRegionSumAdd(sdeRegionSumStart(), 0.0f, halfBand, own);
     if (r.apart >= 2.0f * halfBand)
@@ -655,7 +665,7 @@ SDE_FN float sdeRegions(SdePlanet planet, SdeFractal fractal, float3 p)
         }
         float c = 0.0f;
         if (other.filled == 1u)
-            c = sdeFractalIn(fractal, other, p);
+            c = sdeFractalIn(fractal, other, p, detail);
         s = sdeRegionSumAdd(s, m.b, halfBand, sdeRegionDistance(fractal, other, a, c));
     }
     return sdeRegionSumFinish(fractal, r, s, own);
@@ -668,12 +678,12 @@ SDE_FN float sdeRegionClearSkip(SdeFractal fractal)
     return sdeRegionHalfBand(fractal) / sdeRegionStretch(fractal);
 }
 
-SDE_FN float sdeWorld(SdePlanet planet, SdeFractal fractal, float3 p)
+SDE_FN float sdeWorld(SdePlanet planet, SdeFractal fractal, float3 p, float detail)
 {
     if (fractal.stepCount == 0u)
         return sdePlanet(planet, p);
     if (fractal.regions == 0u) {
-        float d = sdeFractalIn(fractal, sdeFractalFrame(fractal), p);
+        float d = sdeFractalIn(fractal, sdeFractalFrame(fractal), p, detail);
         if (fractal.combine == kSdeCombineReplace)
             return d;
         return sdeCombine(fractal.combine, sdePlanet(planet, p), d, fractal.blend);
@@ -683,7 +693,7 @@ SDE_FN float sdeWorld(SdePlanet planet, SdeFractal fractal, float3 p)
         if (fractal.regionFraction <= 0.0f)
             return sdePlanet(planet, p);
         if (fractal.regionFraction >= 1.0f) {
-            float d = sdeFractalIn(fractal, sdeFractalFrame(fractal), p);
+            float d = sdeFractalIn(fractal, sdeFractalFrame(fractal), p, detail);
             if (fractal.combine == kSdeCombineReplace)
                 return d;
             return sdeCombine(fractal.combine, sdePlanet(planet, p), d, fractal.blend);
@@ -692,7 +702,7 @@ SDE_FN float sdeWorld(SdePlanet planet, SdeFractal fractal, float3 p)
     float clear = sdeRegionClear(planet, fractal, p);
     if (clear >= sdeRegionClearSkip(fractal))
         return clear;
-    float d = sdeRegions(planet, fractal, p);
+    float d = sdeRegions(planet, fractal, p, detail);
     if (clear > 0.0f)
         d = max(d, clear);
     return d;

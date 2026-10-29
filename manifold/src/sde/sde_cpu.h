@@ -35,6 +35,7 @@ inline float sqrt(float x) { return std::sqrt(x); }
 inline float sin(float x) { return std::sin(x); }
 inline float cos(float x) { return std::cos(x); }
 inline float exp2(float x) { return std::exp2(x); }
+inline float log(float x) { return std::log(x); }
 
 inline float dot(float3 a, float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 inline float length(float3 v) { return std::sqrt(dot(v, v)); }
@@ -89,22 +90,33 @@ inline SdeFractalStep sdeLoadFractalStep(const SdeFractal& fractal, uint index) 
 #include "sde_world.h"
 #undef SDE_FN
 
-// sdeFractalUnits for up to kSdeFractalBatch points at once. Choosing each
-// step's op once per batch instead of once per point runs several times
-// faster than sdeFractalUnits, and calls the same step functions, so the
-// results are identical.
+// sdeFractalUnits for up to kSdeFractalBatch points at once, each with its
+// own detail. Choosing each step's op once per batch instead of once per
+// point runs several times faster than sdeFractalUnits, and calls the same
+// step functions in the same order, so the results are identical.
 constexpr uint kSdeFractalBatch = 64;
 
-inline void sdeFractalUnitsBatch(const SdeFractal& fractal, const float3* origin, uint count, float* out)
+inline void sdeFractalUnitsBatch(const SdeFractal& fractal, const float3* origin, const float* detail, uint count,
+                                 float* out)
 {
     SdeFoldState z[kSdeFractalBatch];
-    for (uint i = 0; i < count; ++i)
+    SdeFoldState coarse[kSdeFractalBatch];
+    bool stopped[kSdeFractalBatch];
+    bool active[kSdeFractalBatch];
+    float coarseW[kSdeFractalBatch];
+    float fineW[kSdeFractalBatch];
+    for (uint i = 0; i < count; ++i) {
         z[i] = sdeFoldStart(origin[i]);
-    const auto each = [&](auto step) {
-        for (uint i = 0; i < count; ++i)
-            z[i] = step(z[i], origin[i]);
-    };
-    const auto run = [&](const SdeFractalStep& s) {
+        stopped[i] = false;
+        active[i] = true;
+    }
+    // Runs a step on the states whose mask is set (all of them without one).
+    const auto run = [&](const SdeFractalStep& s, SdeFoldState* states, const bool* mask) {
+        const auto each = [&](auto step) {
+            for (uint i = 0; i < count; ++i)
+                if (!mask || mask[i])
+                    states[i] = step(states[i], origin[i]);
+        };
         // Keep in step with sdeFractalStep.
         switch (s.op) {
         case kSdeFoldBox: each([&](SdeFoldState q, float3) { return sdeFoldBox(q, s.v); }); break;
@@ -128,14 +140,39 @@ inline void sdeFractalUnitsBatch(const SdeFractal& fractal, const float3* origin
     };
     const uint loopEnd = fractal.headCount + fractal.loopCount;
     for (uint i = 0; i < fractal.headCount; ++i)
-        run(fractal.steps[i]);
-    for (uint n = 0; n < fractal.iterations; ++n)
-        for (uint j = fractal.headCount; j < loopEnd; ++j)
-            run(fractal.steps[j]);
-    for (uint t = loopEnd; t < fractal.stepCount; ++t)
-        run(fractal.steps[t]);
+        run(fractal.steps[i], z, nullptr);
     for (uint i = 0; i < count; ++i)
-        out[i] = z[i].d;
+        coarse[i] = z[i];
+    uint running = count;
+    for (uint n = 0; n < fractal.iterations && running > 0; ++n) {
+        // sdeFractalUnits' stopping rule, point by point.
+        for (uint i = 0; i < count; ++i) {
+            if (!active[i] || sdeFractalStops(z[i], detail[i]) == 0u)
+                continue;
+            if (stopped[i]) {
+                active[i] = false;
+                --running;
+            } else {
+                stopped[i] = true;
+                coarse[i] = z[i];
+            }
+        }
+        for (uint j = fractal.headCount; j < loopEnd; ++j)
+            run(fractal.steps[j], z, active);
+    }
+    bool anyStopped = false;
+    for (uint i = 0; i < count; ++i) {
+        coarseW[i] = coarse[i].w;
+        fineW[i] = z[i].w;
+        anyStopped = anyStopped || stopped[i];
+    }
+    for (uint t = loopEnd; t < fractal.stepCount; ++t)
+        run(fractal.steps[t], z, nullptr);
+    if (anyStopped)
+        for (uint t = loopEnd; t < fractal.stepCount; ++t)
+            run(fractal.steps[t], coarse, stopped);
+    for (uint i = 0; i < count; ++i)
+        out[i] = stopped[i] ? sdeFractalBlend(coarse[i].d, z[i].d, coarseW[i], fineW[i], detail[i]) : z[i].d;
 }
 
 } // namespace manifold::sde

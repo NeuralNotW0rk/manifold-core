@@ -89,9 +89,10 @@ VSOut vsMain(uint vertexId : SV_VertexID)
 }
 
 // Same field as evalSde in manifold/src/manifold.cpp.
-float map(float3 p)
+// detail: metres, as in sde_world.h. This host draws every iteration.
+float map(float3 p, float detail = 0.0f)
 {
-    return sdeApplyCarveGrid(sdeWorld(pc.planet, pc.fractal, p), p, pc.carveGrid);
+    return sdeApplyCarveGrid(sdeWorld(pc.planet, pc.fractal, p, detail), p, pc.carveGrid);
 }
 
 float3 calcNormal(float3 p, float t)

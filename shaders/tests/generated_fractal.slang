@@ -36,6 +36,7 @@ struct Params
 {
     SdePlanet planet;
     SdeFractal fractal;
+    float detail; // metres, as in sde_world.h
 };
 ConstantBuffer<Params> gParams;
 StructuredBuffer<float3> gPoints;
@@ -46,5 +47,5 @@ RWStructuredBuffer<float> gDistances;
 void main(uint3 id : SV_DispatchThreadID)
 {
     float3 p = gPoints[id.x];
-    gDistances[id.x] = sdeWorld(gParams.planet, gParams.fractal, p);
+    gDistances[id.x] = sdeWorld(gParams.planet, gParams.fractal, p, gParams.detail);
 }

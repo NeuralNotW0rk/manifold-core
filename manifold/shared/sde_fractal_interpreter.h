@@ -13,18 +13,37 @@
 #ifndef SDE_FRACTAL_INTERPRETER_H
 #define SDE_FRACTAL_INTERPRETER_H
 
-SDE_FN float sdeFractalUnits(SdeFractal fractal, float3 origin)
+// detail as in sde_fractal.h.
+SDE_FN float sdeFractalUnits(SdeFractal fractal, float3 origin, float detail)
 {
     SdeFoldState z = sdeFoldStart(origin);
     uint loopEnd = fractal.headCount + fractal.loopCount;
     for (uint i = 0u; i < fractal.headCount; i++)
         z = sdeFractalStep(z, sdeLoadFractalStep(fractal, i), origin);
-    for (uint n = 0u; n < fractal.iterations; n++)
+    uint passes = 0u;
+    for (uint n = 0u; n < fractal.iterations; n++) {
+        if (sdeFractalStops(z, detail) == 1u)
+            break;
         for (uint j = fractal.headCount; j < loopEnd; j++)
             z = sdeFractalStep(z, sdeLoadFractalStep(fractal, j), origin);
-    for (uint t = loopEnd; t < fractal.stepCount; t++)
-        z = sdeFractalStep(z, sdeLoadFractalStep(fractal, t), origin);
-    return z.d;
+        passes = n + 1u;
+    }
+    if (passes == fractal.iterations) {
+        for (uint t = loopEnd; t < fractal.stepCount; t++)
+            z = sdeFractalStep(z, sdeLoadFractalStep(fractal, t), origin);
+        return z.d;
+    }
+    // Stopped: z is the coarse level; one pass more makes the fine one.
+    SdeFoldState coarse = z;
+    for (uint k = fractal.headCount; k < loopEnd; k++)
+        z = sdeFractalStep(z, sdeLoadFractalStep(fractal, k), origin);
+    float coarseW = coarse.w;
+    float fineW = z.w;
+    for (uint u = loopEnd; u < fractal.stepCount; u++) {
+        z = sdeFractalStep(z, sdeLoadFractalStep(fractal, u), origin);
+        coarse = sdeFractalStep(coarse, sdeLoadFractalStep(fractal, u), origin);
+    }
+    return sdeFractalBlend(coarse.d, z.d, coarseW, fineW, detail);
 }
 
 #endif // SDE_FRACTAL_INTERPRETER_H

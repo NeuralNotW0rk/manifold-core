@@ -8,7 +8,11 @@
 // This file holds one function per step. A fractal's steps run in one of
 // two ways, both defining
 //
-//   float sdeFractalUnits(SdeFractal fractal, float3 origin);  // distance in fractal units
+//   float sdeFractalUnits(SdeFractal fractal, float3 origin, float detail);  // distance in fractal units
+//
+// detail is the smallest feature worth showing, in fractal units (0 for
+// all of them): the loop stops once the folds have scaled space so far that
+// what they add is smaller (see sdeFractalStops and sdeFractalBlend).
 //
 // for sde_world.h to use:
 //   - sde_fractal_interpreter.h reads the steps from a buffer at run time.
@@ -196,6 +200,32 @@ SDE_FN SdeFoldState sdeShapeTetrahedron(SdeFoldState z, float3 center, float rad
     float md = max(max(-q.x - q.y - q.z, q.x + q.y - q.z), max(-q.x + q.y + q.z, q.x - q.y + q.z));
     z.d = min(z.d, (md - radius) * 0.57735027f / z.w);
     return z;
+}
+
+// Detail by distance. Each pass of the loop shrinks the features it adds
+// by the factor it multiplies w by, so they are about 1 / w units across.
+// Once w * detail >= 1, they're smaller than detail; the loop stops there,
+// and one pass more is run outside it, leaving two levels: coarse, the
+// point as it was when the loop stopped, and fine, one pass later. Each gets
+// the steps after the loop, and sdeFractalBlend mixes their distances by
+// how far past the threshold the coarse level was: all fine just past it,
+// all coarse by the time an earlier pass could have stopped instead. So as
+// detail changes smoothly (with distance from a camera, say), the surface
+// changes smoothly too, rather than jumping a level at a time.
+SDE_FN uint sdeFractalStops(SdeFoldState z, float detail)
+{
+    if (z.w * detail >= 1.0f)
+        return 1u;
+    return 0u;
+}
+
+// coarseW and fineW are the two levels' w when the loop stopped, before the
+// steps after it.
+SDE_FN float sdeFractalBlend(float coarse, float fine, float coarseW, float fineW, float detail)
+{
+    float past = log(coarseW * detail) / log(max(fineW / coarseW, 1.0001f));
+    float t = min(max(past, 0.0f), 1.0f);
+    return fine + (coarse - fine) * t;
 }
 
 // Applies a prepared step (see SdeFractalStep in sde_terrain.h).

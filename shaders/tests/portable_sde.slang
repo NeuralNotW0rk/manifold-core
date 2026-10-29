@@ -61,6 +61,7 @@ struct Params
     SdePlanet planet;
     SdeCarveGrid carveGrid;
     SdeFractal fractal;
+    float detail; // metres, as in sde_world.h
 };
 ConstantBuffer<Params> gParams;
 StructuredBuffer<float3> gPoints;
@@ -71,5 +72,5 @@ RWStructuredBuffer<float> gDistances;
 void main(uint3 id : SV_DispatchThreadID)
 {
     float3 p = gPoints[id.x];
-    gDistances[id.x] = sdeApplyCarveGrid(sdeWorld(gParams.planet, gParams.fractal, p), p, gParams.carveGrid);
+    gDistances[id.x] = sdeApplyCarveGrid(sdeWorld(gParams.planet, gParams.fractal, p, gParams.detail), p, gParams.carveGrid);
 }

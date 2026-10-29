@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 8u
+#define MF_API_VERSION 9u
 
 typedef struct mf_context mf_context;
 
@@ -329,6 +329,12 @@ typedef struct mf_mesh_params {
      * 1.7 s in every direction is always kept, and any tunnel wider than
      * about 1.4 s across. The mesh stays closed either way. */
     uint32_t interior_spacing;
+    /* Metres, >= 0. Fractal features smaller than this are left out: the
+     * fold loop stops once what it adds is smaller, blending the last two
+     * levels so the surface stays smooth (see sde_fractal.h). Fewer
+     * iterations mesh faster; the cell size is a good value, as the mesh
+     * can't show smaller features anyway. 0 keeps every iteration. */
+    float detail;
 } mf_mesh_params;
 
 /* Read-only view of a mesh, valid until mf_mesh_destroy. */
@@ -361,6 +367,15 @@ MF_API uint32_t mf_raycast(const mf_context* ctx, const float origin[3], const f
  * packed xyz triples. Several times faster per point on fractals. */
 MF_API mf_result mf_sde_eval_batch(const mf_context* ctx, const float* positions_xyz,
                                    uint32_t count, float* out_distances);
+
+/* mf_sde_eval and mf_sde_eval_batch leaving out fractal features smaller
+ * than detail metres (see mf_mesh_params.detail), for queries that should
+ * match a surface drawn or meshed at that detail. The two agree exactly,
+ * and detail 0 gives mf_sde_eval's result. The single form treats an
+ * invalid detail as 0; the batch form rejects it. */
+MF_API float mf_sde_eval_detail(const mf_context* ctx, float x, float y, float z, float detail);
+MF_API mf_result mf_sde_eval_batch_detail(const mf_context* ctx, const float* positions_xyz, uint32_t count,
+                                          float detail, float* out_distances);
 
 /* Appends a carve. Fails with MF_ERROR_INVALID_ARGUMENT unless radius is
  * finite and > 0, center is finite, op is an mf_carve_op and reserved is zero. */
