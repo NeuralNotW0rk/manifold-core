@@ -3,8 +3,10 @@
 #include <cstddef>
 #include <cstdint>
 
-// Push constants for shaders/raymarch.slang. Must match FrameConstants there:
-// every float3 is followed by a scalar so both sides pack into 16-byte rows.
+// Per-frame constants for shaders/raymarch.slang, which reads them through a
+// buffer device address (the only push constant). Must match FrameConstants
+// there: every float3 is followed by a scalar and structs are padded to 16
+// bytes, so std430 and scalar layouts agree with this one.
 struct FrameConstants {
     float cameraPos[3];
     float time;
@@ -18,10 +20,12 @@ struct FrameConstants {
     // SdeCarveGrid, filled in by Renderer::drawFrame from the buffers it uploads.
     uint64_t carveCells; // VkDeviceAddress of SdeCarveCell[cellMask + 1]
     uint64_t carves;     // VkDeviceAddress of SdeCarve[globalCount + listedCount]
+    float addMin[3];
     uint32_t cellMask;
+    float addMax[3];
     uint32_t globalCount;
     uint32_t listedCount;
-    uint32_t carveGridPadding; // std140 rounds the nested struct up to 32 bytes
+    uint32_t carveGridPadding[3];
 
     // SdePlanet (manifold/shared/sde_terrain.h)
     float planetCenter[3];
@@ -33,6 +37,7 @@ struct FrameConstants {
 };
 
 static_assert(offsetof(FrameConstants, carveCells) == 64, "FrameConstants layout must match raymarch.slang");
-static_assert(offsetof(FrameConstants, planetCenter) == 96, "FrameConstants layout must match raymarch.slang");
-static_assert(sizeof(FrameConstants) == 128, "FrameConstants layout must match raymarch.slang");
-static_assert(sizeof(FrameConstants) <= 128, "Vulkan only guarantees 128 bytes of push constants");
+static_assert(offsetof(FrameConstants, addMin) == 80, "FrameConstants layout must match raymarch.slang");
+static_assert(offsetof(FrameConstants, addMax) == 96, "FrameConstants layout must match raymarch.slang");
+static_assert(offsetof(FrameConstants, planetCenter) == 128, "FrameConstants layout must match raymarch.slang");
+static_assert(sizeof(FrameConstants) == 160, "FrameConstants layout must match raymarch.slang");

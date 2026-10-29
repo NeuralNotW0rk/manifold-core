@@ -196,7 +196,8 @@ float bruteForce(const mf_context* bare, const mf_carve* carves, uint32_t count,
         const float dx = p.x - carves[i].center[0];
         const float dy = p.y - carves[i].center[1];
         const float dz = p.z - carves[i].center[2];
-        d = std::max(d, -(std::sqrt(dx * dx + dy * dy + dz * dz) - carves[i].radius));
+        const float s = std::sqrt(dx * dx + dy * dy + dz * dz) - carves[i].radius;
+        d = carves[i].op == MF_CARVE_ADD ? std::min(d, s) : std::max(d, -s);
     }
     return d;
 }
@@ -287,6 +288,172 @@ mf_box_class classify(const mf_context* ctx, Vec3 center, float half)
     const Vec3 lo = center + Vec3{-half, -half, -half};
     const Vec3 hi = center + Vec3{half, half, half};
     return mf_classify_box(ctx, &lo.x, &hi.x);
+}
+
+mf_carve makeCarve(Vec3 c, float radius, mf_carve_op op)
+{
+    mf_carve carve{};
+    carve.center[0] = c.x;
+    carve.center[1] = c.y;
+    carve.center[2] = c.z;
+    carve.radius = radius;
+    carve.op = op;
+    return carve;
+}
+
+// Number of boxes classified empty with rock inside or solid with air inside,
+// from random boxes of many sizes around the given sites.
+int wrongBoxes(const mf_context* ctx, const Vec3* sites, int siteCount, float spread, int boxes, Rng& rng,
+               int& decided)
+{
+    int wrong = 0;
+    for (int i = 0; i < boxes; ++i) {
+        const float half = 0.5f * std::pow(2.0f, rng.next() * 10.0f); // 0.5 m to 512 m
+        const Vec3 c = sites[i % siteCount] + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * spread;
+        const mf_box_class result = classify(ctx, c, half);
+        if (result == MF_BOX_SURFACE)
+            continue;
+        ++decided;
+        for (int j = 0; j < 64; ++j) {
+            const Vec3 offset = j < 8 ? Vec3{j & 1 ? half : -half, j & 2 ? half : -half, j & 4 ? half : -half}
+                                      : Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * half;
+            const float d = sde(ctx, c + offset);
+            if ((result == MF_BOX_EMPTY && d < 0.0f) || (result == MF_BOX_SOLID && d > 0.0f)) {
+                ++wrong;
+                break;
+            }
+        }
+    }
+    return wrong;
+}
+
+void testCarveOps(mf_context* ctx)
+{
+    const Vec3 up = normalize({-0.4f, 1.0f, 0.3f});
+    Vec3 ground;
+    EXPECT(surfacePoint(ctx, up, ground));
+    const Vec3 above = ground + up * 50.0f;
+    const Vec3 down = up * -1.0f;
+    float depthBefore = 0.0f;
+    EXPECT(mf_raycast(ctx, &above.x, &down.x, 200.0f, &depthBefore));
+
+    // An add raises a mound: rays from above stop on it, and the mesh shows it.
+    const mf_carve mound = makeCarve(ground, 4.0f, MF_CARVE_ADD);
+    EXPECT(mf_carve_add(ctx, &mound) == MF_OK);
+    EXPECT(sde(ctx, ground + up * 3.0f) < 0.0f);
+    EXPECT(sde(ctx, ground + up * 4.5f) > 0.0f);
+    float depthAfter = 0.0f;
+    EXPECT(mf_raycast(ctx, &above.x, &down.x, 200.0f, &depthAfter));
+    EXPECT(std::fabs(depthAfter - 46.0f) < 0.1f); // the mound's top, 4 m above ground
+    EXPECT(depthAfter < depthBefore - 3.5f);
+    mf_carve_grid grid{};
+    EXPECT(mf_get_carve_grid(ctx, &grid) == MF_OK);
+    EXPECT(grid.add_min[0] == ground.x - 4.0f && grid.add_max[1] == ground.y + 4.0f);
+    {
+        const mf_mesh_params params = {{ground.x - 8.0f, ground.y - 8.0f, ground.z - 8.0f}, 0.5f, {32, 32, 32}};
+        mf_mesh* mesh = nullptr;
+        mf_mesh_data data{};
+        EXPECT(mf_mesh_region(ctx, &params, &mesh) == MF_OK && mf_mesh_get(mesh, &data) == MF_OK);
+        float highest = -1e9f;
+        for (uint32_t i = 0; i < data.vertex_count; ++i) {
+            const Vec3 p{data.positions[3 * i], data.positions[3 * i + 1], data.positions[3 * i + 2]};
+            highest = std::max(highest, dot(p + ground * -1.0f, up));
+        }
+        EXPECT(highest > 3.5f && highest < 4.1f);
+        mf_mesh_destroy(mesh);
+    }
+    mf_carve_clear(ctx);
+
+    // Order decides overlaps: dig then fill leaves rock, fill then dig leaves air.
+    const Vec3 c = ground + up * -5.0f;
+    const mf_carve hole = makeCarve(c, 8.0f, MF_CARVE_SUBTRACT);
+    const mf_carve fill = makeCarve(c, 3.0f, MF_CARVE_ADD);
+    EXPECT(mf_carve_add(ctx, &hole) == MF_OK && mf_carve_add(ctx, &fill) == MF_OK);
+    EXPECT(sde(ctx, c) < 0.0f);
+    EXPECT(sde(ctx, c + up * 5.0f) > 0.0f);
+    mf_carve_clear(ctx);
+    EXPECT(mf_carve_add(ctx, &fill) == MF_OK && mf_carve_add(ctx, &hole) == MF_OK);
+    EXPECT(sde(ctx, c) > 0.0f);
+    mf_carve_clear(ctx);
+
+    // A floating add in the sky, far above the terrain shell, is hit from space.
+    mf_planet_params planet;
+    mf_get_planet_params(ctx, &planet);
+    const Vec3 center{planet.center[0], planet.center[1], planet.center[2]};
+    const Vec3 sky = center + up * (planet.radius + planet.amplitude + 400.0f);
+    const mf_carve floating = makeCarve(sky, 10.0f, MF_CARVE_ADD);
+    EXPECT(mf_carve_add(ctx, &floating) == MF_OK);
+    const Vec3 space = center + up * (planet.radius + 3000.0f);
+    float t = 0.0f;
+    EXPECT(mf_raycast(ctx, &space.x, &down.x, 5000.0f, &t));
+    EXPECT(std::fabs(t - (dot(space + sky * -1.0f, up) - 10.0f)) < 0.5f);
+    EXPECT(classify(ctx, sky, 5.0f) == MF_BOX_SOLID);
+    mf_carve_clear(ctx);
+
+    // Mixed ops, interleaved with global (unlisted) carves of both kinds: signs
+    // match brute force everywhere, the bound stays conservative, and boxes
+    // are classified safely.
+    mf_context* bare = nullptr;
+    EXPECT(mf_create(nullptr, &bare) == MF_OK);
+    Rng rng;
+    Vec3 site;
+    EXPECT(surfacePoint(ctx, normalize({0.1f, -0.2f, 1.0f}), site));
+    for (int i = 0; i < 300; ++i) {
+        const Vec3 p = site + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 40.0f;
+        const mf_carve carve = makeCarve(p, 2.0f + rng.next() * 8.0f, i % 3 ? MF_CARVE_SUBTRACT : MF_CARVE_ADD);
+        EXPECT(mf_carve_add(ctx, &carve) == MF_OK);
+        if (i == 100 || i == 200) {
+            const Vec3 g = site + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 60.0f;
+            const mf_carve big = makeCarve(g, 120.0f, i == 100 ? MF_CARVE_ADD : MF_CARVE_SUBTRACT);
+            EXPECT(mf_carve_add(ctx, &big) == MF_OK);
+        }
+    }
+    EXPECT(mf_get_carve_grid(ctx, &grid) == MF_OK);
+    EXPECT(grid.global_count == 2);
+    const mf_carve* all = mf_carve_data(ctx);
+    const uint32_t count = mf_carve_count(ctx);
+    int signMismatches = 0;
+    int airPoints = 0, rockPoints = 0;
+    for (int i = 0; i < 6000; ++i) {
+        const Vec3 p = site + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 200.0f;
+        const float expected = bruteForce(bare, all, count, p);
+        const float actual = sde(ctx, p);
+        if (expected > 0.0f) {
+            ++airPoints;
+            signMismatches += !(actual > 0.0f) || actual > expected;
+        } else if (expected < 0.0f) {
+            ++rockPoints;
+            signMismatches += !(actual < 0.0f) || actual < expected;
+        }
+    }
+    if (signMismatches)
+        std::printf("mixed carves: %d sign or bound mismatches\n", signMismatches);
+    EXPECT(airPoints > 1000 && rockPoints > 1000);
+    EXPECT(signMismatches == 0);
+    const int violations = conservativeViolations(ctx, site, 60.0f, 2000, rng)
+                         + conservativeViolations(ctx, site, 400.0f, 1000, rng);
+    if (violations)
+        std::printf("mixed carves conservative-bound violations: %d\n", violations);
+    EXPECT(violations == 0);
+    int decided = 0;
+    const int wrong = wrongBoxes(ctx, &site, 1, 150.0f, 3000, rng, decided);
+    if (wrong)
+        std::printf("mixed carves classify_box: %d of %d decided boxes were wrong\n", wrong, decided);
+    EXPECT(wrong == 0);
+    EXPECT(decided > 1000);
+    mf_destroy(bare);
+    mf_carve_clear(ctx);
+
+    // Unknown ops and nonzero reserved fields are rejected.
+    mf_carve bad = makeCarve(site, 1.0f, MF_CARVE_ADD);
+    bad.op = 2;
+    EXPECT(mf_carve_add(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad.op = MF_CARVE_ADD;
+    bad.reserved[1] = 1;
+    EXPECT(mf_carve_add(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_carve_count(ctx) == 0);
+    EXPECT(mf_get_carve_grid(ctx, &grid) == MF_OK);
+    EXPECT(grid.add_min[0] > grid.add_max[0]);
 }
 
 void testClassifyBox(mf_context* ctx)
@@ -807,6 +974,7 @@ int main()
     testCarves(ctx);
     testCarveGrid(ctx);
     testClassifyBox(ctx);
+    testCarveOps(ctx);
     testSurfaceCells(ctx);
     testMeshClosedVoid(ctx);
     testMeshTerrain(ctx);

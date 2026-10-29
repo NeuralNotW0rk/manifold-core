@@ -106,11 +106,22 @@ void ManifoldWorld::update_raymarch_material()
         cells[2 * i] = float(grid.cells[i].offset);
         cells[2 * i + 1] = float(grid.cells[i].count);
     }
+    // One RGBA texel per carve: (center, radius), with the radius negated for
+    // adds. Radii are always positive, so the sign is free to carry the op.
+    std::vector<float> carves(size_t(grid.carve_count) * 4);
+    for (uint32_t i = 0; i < grid.carve_count; ++i) {
+        const mf_carve& c = grid.carves[i];
+        carves[4 * i] = c.center[0];
+        carves[4 * i + 1] = c.center[1];
+        carves[4 * i + 2] = c.center[2];
+        carves[4 * i + 3] = c.op == MF_CARVE_ADD ? -c.radius : c.radius;
+    }
     int cells_width = 1;
     int carves_width = 1;
     m.set_shader_parameter("carve_cells", float_texture(cells.data(), grid.cell_count, 2, cells_width));
-    m.set_shader_parameter("carves",
-                           float_texture(reinterpret_cast<const float*>(grid.carves), grid.carve_count, 4, carves_width));
+    m.set_shader_parameter("carves", float_texture(carves.data(), grid.carve_count, 4, carves_width));
+    m.set_shader_parameter("carve_add_min", Vector3(grid.add_min[0], grid.add_min[1], grid.add_min[2]));
+    m.set_shader_parameter("carve_add_max", Vector3(grid.add_max[0], grid.add_max[1], grid.add_max[2]));
     m.set_shader_parameter("carve_cells_width", cells_width);
     m.set_shader_parameter("carves_width", carves_width);
     m.set_shader_parameter("carve_cell_mask", static_cast<int64_t>(grid.cell_count - 1));
@@ -270,13 +281,14 @@ void ManifoldWorld::install_job(const MeshJob& job)
     last_install_ms_ = float(godot::Time::get_singleton()->get_ticks_usec() - start) * 0.001f;
 }
 
-bool ManifoldWorld::carve_ray(const Vector3& from, const Vector3& direction, float max_distance, float radius)
+bool ManifoldWorld::carve_ray(const Vector3& from, const Vector3& direction, float max_distance, float radius,
+                              bool add)
 {
     const float t = raycast(from, direction, max_distance);
     if (t < 0.0f)
         return false;
     const Vector3 hit = to_local(from + direction.normalized() * t);
-    const mf_carve carve = {{hit.x, hit.y, hit.z}, radius};
+    const mf_carve carve = {{hit.x, hit.y, hit.z}, radius, uint32_t(add ? MF_CARVE_ADD : MF_CARVE_SUBTRACT)};
     if (mf_carve_add(context_, &carve) != MF_OK)
         return false;
     dirty_ = true;
@@ -359,8 +371,8 @@ void ManifoldWorld::_bind_methods()
 
     ClassDB::bind_method(D_METHOD("get_api_version"), &ManifoldWorld::get_api_version);
     ClassDB::bind_method(D_METHOD("update_region", "position"), &ManifoldWorld::update_region);
-    ClassDB::bind_method(D_METHOD("carve_ray", "from", "direction", "max_distance", "radius"),
-                         &ManifoldWorld::carve_ray);
+    ClassDB::bind_method(D_METHOD("carve_ray", "from", "direction", "max_distance", "radius", "add"),
+                         &ManifoldWorld::carve_ray, DEFVAL(false));
     ClassDB::bind_method(D_METHOD("raycast", "from", "direction", "max_distance"), &ManifoldWorld::raycast);
     ClassDB::bind_method(D_METHOD("surface_point", "direction"), &ManifoldWorld::surface_point);
     ClassDB::bind_method(D_METHOD("up_at", "position"), &ManifoldWorld::up_at);

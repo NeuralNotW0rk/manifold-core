@@ -133,24 +133,45 @@ SDE_FN float sdeSubtract(float d, float carved)
     return max(d, -carved);
 }
 
-// Mirrors mf_carve in manifold.h. 16 bytes with no padding, so an array of
-// mf_carve uploads to the GPU as-is.
+SDE_FN float sdeUnion(float d, float added)
+{
+    return min(d, added);
+}
+
+// Carve ops, mirroring mf_carve_op in manifold.h.
+SDE_CONST uint kSdeCarveSubtract = 0u;
+SDE_CONST uint kSdeCarveAdd = 1u;
+
+// Mirrors mf_carve in manifold.h. 32 bytes with no implicit padding under
+// std140, std430 and scalar layouts alike, so an array of mf_carve uploads to
+// the GPU as-is.
 struct SdeCarve
 {
     float3 center;
     float radius;
+    uint op;
+    uint reserved0;
+    uint reserved1;
+    uint reserved2;
 };
 
+// Carves don't commute, so apply them in the order they were added.
 SDE_FN float sdeApplyCarve(float d, float3 p, SdeCarve c)
 {
-    return sdeSubtract(d, sdeSphere(p, c.center, c.radius));
+    float s = sdeSphere(p, c.center, c.radius);
+    if (c.op == kSdeCarveAdd)
+        return sdeUnion(d, s);
+    return sdeSubtract(d, s);
 }
 
 // Carves are looked up through a spatial hash grid so each evaluation tests
 // only the carves near p. A carve is listed in every cell its sphere, padded by
 // kSdeCarveMargin, overlaps. Cells hash into a power-of-two table without
 // storing keys; cells that collide share a list, which only adds tests.
-// Carves too big to list cell by cell are "global" and always tested.
+// Carves too big to list cell by cell are "global": they come first in the
+// carve array and are merged into every list, so each list holds every carve
+// that can reach its cells in the order they were added. Slots with no
+// listed carves point at the globals alone.
 // The cell size is a power of two so p / size is exact and CPU and GPU agree
 // on every cell.
 SDE_CONST float kSdeCarveCellSize = 16.0f;

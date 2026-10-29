@@ -11,9 +11,9 @@ struct SdeCarveGrid
 {
     SdeCarveCell* cells;
     SdeCarve* carves;
-    uint cellMask;
-    uint globalCount;
-    uint listedCount;
+    float3 addMin; uint cellMask;
+    float3 addMax; uint globalCount;
+    uint listedCount; uint padding0; uint padding1; uint padding2;
 };
 SdeCarveCell sdeLoadCarveCell(SdeCarveGrid grid, uint slot) { return grid.cells[slot]; }
 SdeCarve sdeLoadCarve(SdeCarveGrid grid, uint index) { return grid.carves[index]; }
@@ -31,8 +31,17 @@ struct FrameConstants
     SdePlanet planet;
 };
 
+// Push constants hold only the address of this frame's FrameConstants, so
+// they never outgrow the 128 bytes Vulkan guarantees.
+struct Root
+{
+    FrameConstants* frame;
+};
 [[vk::push_constant]]
-ConstantBuffer<FrameConstants> pc;
+ConstantBuffer<Root> root;
+
+// Loaded once per invocation by the entry points that need it.
+static FrameConstants pc;
 
 static const float kFar = 20000.0f;
 static const float3 kSunDir = float3(0.725f, 0.544f, 0.423f);
@@ -123,6 +132,7 @@ float3 shade(float3 p, float3 rd, float t)
 [shader("fragment")]
 float4 fsMain(VSOut input) : SV_Target
 {
+    pc = *root.frame;
     float2 ndc = float2(input.uv.x * 2.0f - 1.0f, 1.0f - input.uv.y * 2.0f);
     float3 rd = normalize(pc.cameraForward
                         + pc.cameraRight * (ndc.x * pc.aspect * pc.tanHalfFov)

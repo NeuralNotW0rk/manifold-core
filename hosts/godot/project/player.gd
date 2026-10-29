@@ -3,10 +3,11 @@ extends CharacterBody3D
 ## body keeps itself upright against the local "up".
 ##
 ## Mouse looks (click to capture, Esc to release), WASD moves, Space jumps,
-## left click carves where you look.
+## left click digs where you look, right click fills.
 ##
 ## Run with `-- --selftest` to check headless that the player lands on the
-## mesh and falls into a hole carved beneath it; prints SELFTEST PASS/FAIL.
+## mesh, falls into a hole carved beneath it, and that a mound filled in
+## beside it reaches the collision mesh; prints SELFTEST PASS/FAIL.
 
 @export var world_path: NodePath
 @export var walk_speed := 6.0
@@ -22,6 +23,8 @@ var _selftest := "--selftest" in OS.get_cmdline_user_args()
 var _frame := 0
 var _landed_at := Vector3.ZERO
 var _saw_background_remesh := false
+var _mound_from := Vector3.ZERO
+var _mound_before := 0.0
 
 
 func _ready() -> void:
@@ -40,8 +43,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton and event.pressed:
 		if not captured:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-		elif event.button_index == MOUSE_BUTTON_LEFT:
-			world.carve_ray(camera.global_position, -camera.global_basis.z, 200.0, carve_radius)
+		elif event.button_index == MOUSE_BUTTON_LEFT or event.button_index == MOUSE_BUTTON_RIGHT:
+			world.carve_ray(camera.global_position, -camera.global_basis.z, 200.0, carve_radius,
+				event.button_index == MOUSE_BUTTON_RIGHT)
 	elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
@@ -98,8 +102,27 @@ func _selftest_step(up: Vector3) -> void:
 			is_on_floor(), drop, _saw_background_remesh, world.get_last_mesh_ms(), world.get_last_install_ms()])
 		if not _saw_background_remesh:
 			_selftest_finish(false, "the carve was not remeshed in the background")
-		else:
-			_selftest_finish(is_on_floor() and drop > 2.0, "did not fall into the carved hole")
+			return
+		if not is_on_floor() or drop <= 2.0:
+			_selftest_finish(false, "did not fall into the carved hole")
+			return
+		# Fill a mound 8 m to the side, measured against the collision mesh.
+		_mound_from = global_position + global_basis.x * 8.0 + up * 10.0
+		_mound_before = _mesh_distance(_mound_from, -up)
+		world.carve_ray(_mound_from, -up, 50.0, 3.0, true)
+	elif _frame == 330:
+		# Once remeshed, the mesh under the mound's centre rises by its radius.
+		var rise := _mound_before - _mesh_distance(_mound_from, -up)
+		print("SELFTEST after fill: the mesh rose %.2f m under the mound" % rise)
+		_selftest_finish(rise > 2.5 and rise < 3.5, "the filled mound did not reach the collision mesh")
+
+
+# Distance along a ray to the collision mesh, ignoring the player; -1 on a miss.
+func _mesh_distance(from: Vector3, direction: Vector3) -> float:
+	var query := PhysicsRayQueryParameters3D.create(from, from + direction * 50.0)
+	query.exclude = [get_rid()]
+	var hit := get_world_3d().direct_space_state.intersect_ray(query)
+	return from.distance_to(hit.position) if hit else -1.0
 
 
 func _selftest_finish(passed: bool, reason: String) -> void:

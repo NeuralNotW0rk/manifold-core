@@ -21,7 +21,8 @@ uniform int planet_octaves;
 uniform int planet_seed;
 
 // The carve grid (mf_get_carve_grid) as float textures: cells hold
-// (offset, count), carves hold (center, radius), laid out row by row.
+// (offset, count), carves hold (center, radius) with the radius negated for
+// adds, laid out row by row.
 uniform sampler2D carve_cells : filter_nearest, repeat_disable;
 uniform sampler2D carves : filter_nearest, repeat_disable;
 uniform int carve_cells_width = 1;
@@ -29,6 +30,8 @@ uniform int carves_width = 1;
 uniform int carve_cell_mask;
 uniform int carve_global_count;
 uniform int carve_listed_count;
+uniform vec3 carve_add_min = vec3(1.0);
+uniform vec3 carve_add_max = vec3(-1.0);
 
 uniform int max_steps = 256;
 uniform float max_distance = 20000.0;
@@ -38,6 +41,8 @@ struct SdeCarveGrid
     uint cellMask;
     uint globalCount;
     uint listedCount;
+    vec3 addMin;
+    vec3 addMax;
 };
 
 ivec2 texel(uint index, int width)
@@ -54,7 +59,7 @@ SdeCarveCell sdeLoadCarveCell(SdeCarveGrid grid, uint slot)
 SdeCarve sdeLoadCarve(SdeCarveGrid grid, uint index)
 {
     vec4 v = texelFetch(carves, texel(index, carves_width), 0);
-    return SdeCarve(v.xyz, v.w);
+    return SdeCarve(v.xyz, abs(v.w), v.w < 0.0 ? kSdeCarveAdd : kSdeCarveSubtract, 0u, 0u, 0u);
 }
 
 #include "res://shared/sde_carve_grid.gdshaderinc"
@@ -63,7 +68,8 @@ float map(vec3 p)
 {
     SdePlanet planet = SdePlanet(planet_center, planet_radius, planet_amplitude, planet_frequency,
                                  uint(planet_octaves), uint(planet_seed));
-    SdeCarveGrid grid = SdeCarveGrid(uint(carve_cell_mask), uint(carve_global_count), uint(carve_listed_count));
+    SdeCarveGrid grid = SdeCarveGrid(uint(carve_cell_mask), uint(carve_global_count), uint(carve_listed_count),
+                                     carve_add_min, carve_add_max);
     return sdeApplyCarveGrid(sdePlanet(planet, p), p, grid);
 }
 

@@ -103,6 +103,7 @@ Renderer::~Renderer()
         for (Frame& f : frames_) {
             destroy(f.carveCells);
             destroy(f.carves);
+            destroy(f.constants);
             vkDestroyFence(device_, f.inFlight, nullptr);
             vkDestroySemaphore(device_, f.imageAcquired, nullptr);
             vkDestroyCommandPool(device_, f.pool, nullptr);
@@ -356,7 +357,7 @@ void Renderer::createPipeline(const std::filesystem::path& spirvPath)
     VkShaderModule module;
     VK_CHECK(vkCreateShaderModule(device_, &moduleInfo, nullptr, &module));
 
-    VkPushConstantRange pushRange{kPushConstantStages, 0, sizeof(FrameConstants)};
+    VkPushConstantRange pushRange{kPushConstantStages, 0, sizeof(VkDeviceAddress)}; // &FrameConstants
     VkPipelineLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     layoutInfo.pushConstantRangeCount = 1;
     layoutInfo.pPushConstantRanges = &pushRange;
@@ -519,6 +520,8 @@ void Renderer::drawFrame(const FrameConstants& constants, const mf_carve_grid& c
     frameConstants.cellMask = carveGrid.cell_count - 1;
     frameConstants.globalCount = carveGrid.global_count;
     frameConstants.listedCount = carveGrid.carve_count - carveGrid.global_count;
+    std::copy_n(carveGrid.add_min, 3, frameConstants.addMin);
+    std::copy_n(carveGrid.add_max, 3, frameConstants.addMax);
 
     uint32_t imageIndex = 0;
     const VkResult acquired = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.imageAcquired,
@@ -532,7 +535,7 @@ void Renderer::drawFrame(const FrameConstants& constants, const mf_carve_grid& c
     VK_CHECK(vkResetFences(device_, 1, &f.inFlight));
 
     VK_CHECK(vkResetCommandPool(device_, f.pool, 0));
-    record(f.cmd, imageIndex, frameConstants);
+    record(f.cmd, imageIndex, upload(f.constants, &frameConstants, sizeof(frameConstants)));
 
     VkCommandBufferSubmitInfo cmdInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
     cmdInfo.commandBuffer = f.cmd;
@@ -567,7 +570,7 @@ void Renderer::drawFrame(const FrameConstants& constants, const mf_carve_grid& c
     frameIndex_ = (frameIndex_ + 1) % kFramesInFlight;
 }
 
-void Renderer::record(VkCommandBuffer cmd, uint32_t imageIndex, const FrameConstants& constants)
+void Renderer::record(VkCommandBuffer cmd, uint32_t imageIndex, VkDeviceAddress constants)
 {
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -597,7 +600,7 @@ void Renderer::record(VkCommandBuffer cmd, uint32_t imageIndex, const FrameConst
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
-    vkCmdPushConstants(cmd, pipelineLayout_, kPushConstantStages, 0, sizeof(FrameConstants), &constants);
+    vkCmdPushConstants(cmd, pipelineLayout_, kPushConstantStages, 0, sizeof(constants), &constants);
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRendering(cmd);
 

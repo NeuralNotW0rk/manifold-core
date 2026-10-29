@@ -83,7 +83,7 @@ the Godot editor and press Play. `terrain.gdshader` raymarches the planet using
 the shared headers as-is and writes depth, so Godot lights it. Around the
 player, a Surface Nets mesh gives Jolt something to collide with and casts
 shadows. Click to capture the mouse, WASD to walk, Space to jump, left click to
-carve, Esc to release the mouse.
+dig, right click to fill, Esc to release the mouse.
 
 ## Controls
 
@@ -93,7 +93,8 @@ carve, Esc to release the mouse.
 | W A S D | Move |
 | Space / Left Ctrl | Up / down (away from / toward the planet centre) |
 | Left Shift | Move faster |
-| Left click | Carve a hole where you point (screen centre while looking) |
+| Left click | Dig a hole where you point (screen centre while looking) |
+| Shift + left click | Fill a mound of rock where you point |
 | C | Clear carves |
 | N | Scatter 25 carves over the ground on screen (stress test) |
 | R | Next terrain seed |
@@ -106,10 +107,12 @@ for an engine-agnostic core, with an engine spike added before ML.
 
 1. Raymarcher visual spike ✓
 2. Primitive proxies and CSG carves: carves on the GPU ✓; surface cells (an octree
-   over the SDE marking where surface can exist) ✓; carve operation types.
+   over the SDE marking where surface can exist) ✓; carve operation types (subtract
+   and add, applied in order) ✓.
    Raymarching inside the cells as proxies was slower than the fullscreen pass for
    this planet (see the `experiment/cell-proxies` branch); revisit for fractals.
-3. Physics bubble: Surface Nets mesher (`mf_mesh_region`) ✓; Jolt mesh shapes, job thread
+3. Physics bubble: Surface Nets mesher (`mf_mesh_region`) ✓; Jolt mesh shapes and a
+   job thread ✓ (done in the Godot host, step 4)
 4. Engine spike: Godot host with mesh collision (Jolt) ✓, the planet raymarched
    from the shared headers ✓, and remeshing on a worker thread ✓
 5. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

@@ -118,15 +118,16 @@ bool raycast(const mf_context* manifold, Vec3 origin, Vec3 dir, float maxDistanc
     return mf_raycast(manifold, &origin.x, &dir.x, maxDistance, &t) != 0;
 }
 
-// Carves where the ray through a window point hits, if it hits within kPickRange.
-bool carveThrough(const Camera& cam, mf_context* manifold, float aspect, float ndcX, float ndcY)
+// Carves (digs or fills, per op) where the ray through a window point hits, if
+// it hits within kPickRange.
+bool carveThrough(const Camera& cam, mf_context* manifold, float aspect, float ndcX, float ndcY, mf_carve_op op)
 {
     const Vec3 dir = rayThrough(cam, aspect, ndcX, ndcY);
     float t = 0.0f;
     if (!raycast(manifold, cam.position, dir, kPickRange, t))
         return false;
     const Vec3 hit = cam.position + dir * t;
-    const mf_carve carve = {{hit.x, hit.y, hit.z}, kCarveRadius};
+    const mf_carve carve = {{hit.x, hit.y, hit.z}, kCarveRadius, static_cast<uint32_t>(op)};
     return mf_carve_add(manifold, &carve) == MF_OK;
 }
 
@@ -208,7 +209,8 @@ int run()
                     looking = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
                     SDL_SetWindowRelativeMouseMode(window, looking);
                 } else if (e.button.button == SDL_BUTTON_LEFT && e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
-                    // Carve under the cursor, or at screen centre while looking around.
+                    // Dig under the cursor (fill with Shift held), or at screen centre
+                    // while looking around.
                     float ndcX = 0.0f, ndcY = 0.0f;
                     int w = 0, h = 0;
                     SDL_GetWindowSize(window, &w, &h);
@@ -216,7 +218,8 @@ int run()
                         ndcX = e.button.x / static_cast<float>(w) * 2.0f - 1.0f;
                         ndcY = 1.0f - e.button.y / static_cast<float>(h) * 2.0f;
                     }
-                    if (carveThrough(cam, manifold, renderer.aspect(), ndcX, ndcY))
+                    const mf_carve_op op = (SDL_GetModState() & SDL_KMOD_SHIFT) ? MF_CARVE_ADD : MF_CARVE_SUBTRACT;
+                    if (carveThrough(cam, manifold, renderer.aspect(), ndcX, ndcY, op))
                         SDL_Log("carve %u", mf_carve_count(manifold));
                 }
                 break;
@@ -242,7 +245,7 @@ int run()
                     // Stress test: scatter 25 carves over the ground on screen.
                     for (int added = 0, tries = 0; added < 25 && tries < 1000; ++tries)
                         added += carveThrough(cam, manifold, renderer.aspect(), SDL_randf() * 2.0f - 1.0f,
-                                              SDL_randf() * 2.0f - 1.0f);
+                                              SDL_randf() * 2.0f - 1.0f, MF_CARVE_SUBTRACT);
                     SDL_Log("%u carves", mf_carve_count(manifold));
                 }
                 break;

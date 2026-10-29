@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 2u
+#define MF_API_VERSION 3u
 
 typedef struct mf_context mf_context;
 
@@ -50,10 +50,22 @@ typedef struct mf_planet_params {
     uint32_t seed;
 } mf_planet_params;
 
-/* A sphere subtracted from the terrain (runtime CSG carve). */
+/* What a carve does to the terrain. */
+typedef enum mf_carve_op {
+    MF_CARVE_SUBTRACT = 0, /* digs the sphere out */
+    MF_CARVE_ADD = 1       /* fills the sphere with rock */
+} mf_carve_op;
+
+/* A sphere subtracted from or added to the terrain (runtime CSG carve).
+ * Carves apply in the order they were added, so a later carve wins where they
+ * overlap: an add can fill a hole and a subtract can dig through an add.
+ * Zero-initialised fields give a subtract. 32 bytes, so arrays upload to the
+ * GPU as-is. */
 typedef struct mf_carve {
     float center[3];
     float radius;
+    uint32_t op;          /* mf_carve_op */
+    uint32_t reserved[3]; /* must be zero */
 } mf_carve;
 
 /* One slot of the carve grid's hash table. Mirrors SdeCarveCell. */
@@ -68,10 +80,14 @@ typedef struct mf_carve_cell {
  * decode the layout themselves. */
 typedef struct mf_carve_grid {
     const mf_carve_cell* cells; /* cell_count slots */
-    const mf_carve* carves;     /* global_count global carves, then each slot's list */
+    const mf_carve* carves;     /* global_count global carves, then each slot's list (globals included) */
     uint32_t cell_count;        /* power of two, at least 1 */
     uint32_t carve_count;       /* entries in carves, duplicates included */
     uint32_t global_count;      /* carves too large to list per cell, always tested */
+    /* Bounds of the add carves listed in cells; add_min[0] > add_max[0] when
+     * there are none. */
+    float add_min[3];
+    float add_max[3];
 } mf_carve_grid;
 
 MF_API uint32_t mf_api_version(void);
@@ -172,6 +188,8 @@ MF_API uint32_t mf_raycast(const mf_context* ctx, const float origin[3], const f
 MF_API mf_result mf_sde_eval_batch(const mf_context* ctx, const float* positions_xyz,
                                    uint32_t count, float* out_distances);
 
+/* Appends a carve. Fails with MF_ERROR_INVALID_ARGUMENT unless radius is
+ * finite and > 0, center is finite, op is an mf_carve_op and reserved is zero. */
 MF_API mf_result mf_carve_add(mf_context* ctx, const mf_carve* carve);
 MF_API void mf_carve_clear(mf_context* ctx);
 MF_API uint32_t mf_carve_count(const mf_context* ctx);

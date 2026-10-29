@@ -41,8 +41,10 @@ public:
 
     // Remeshes now if the region should follow `position`.
     void update_region(const godot::Vector3& position);
-    // Carves a sphere where the ray hits; returns whether it hit.
-    bool carve_ray(const godot::Vector3& from, const godot::Vector3& direction, float max_distance, float radius);
+    // Digs out a sphere where the ray hits, or fills one if `add`; returns
+    // whether it hit.
+    bool carve_ray(const godot::Vector3& from, const godot::Vector3& direction, float max_distance, float radius,
+                   bool add);
     // Distance along the ray to the surface, or -1 on a miss.
     float raycast(const godot::Vector3& from, const godot::Vector3& direction, float max_distance) const;
     // The surface point straight out from the planet centre along `direction`.

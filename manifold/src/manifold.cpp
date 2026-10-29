@@ -6,7 +6,9 @@
 
 #include <algorithm>
 #include <bit>
+#include <cfloat>
 #include <cmath>
+#include <cstddef>
 #include <memory>
 #include <new>
 #include <utility>
@@ -22,12 +24,16 @@ using manifold::sde::SdeCarveCell;
 struct CarveGrid {
     std::vector<SdeCarveCell> cells{SdeCarveCell{0, 0}};
     std::vector<SdeCarve> carves;
+    std::vector<uint32_t> sources; // index into mf_context::carves of each entry in carves
     uint32_t globalCount = 0;
+    bool hasAdds = false;          // any add carve, global or listed
+    float3 addMin{FLT_MAX};        // bounds of the listed add carves; empty while min > max
+    float3 addMax{-FLT_MAX};
 
     manifold::sde::SdeCarveGrid view() const
     {
         return {cells.data(), carves.data(), static_cast<uint32_t>(cells.size() - 1), globalCount,
-                static_cast<uint32_t>(carves.size()) - globalCount};
+                static_cast<uint32_t>(carves.size()) - globalCount, addMin, addMax};
     }
 };
 
@@ -54,7 +60,9 @@ mf_planet_params fromSde(const manifold::sde::SdePlanet& s)
 
 // The carve grid is uploaded to the GPU as-is, so the C and shared layouts must agree.
 static_assert(sizeof(mf_carve) == sizeof(SdeCarve));
-static_assert(sizeof(mf_carve) == 16);
+static_assert(sizeof(mf_carve) == 32);
+static_assert(offsetof(mf_carve, op) == offsetof(SdeCarve, op));
+static_assert(MF_CARVE_SUBTRACT == manifold::sde::kSdeCarveSubtract && MF_CARVE_ADD == manifold::sde::kSdeCarveAdd);
 static_assert(sizeof(mf_carve_cell) == sizeof(SdeCarveCell));
 static_assert(sizeof(mf_carve_cell) == 8);
 
@@ -67,7 +75,7 @@ constexpr float kMaxListedCoord = 1.0e7f;
 
 SdeCarve toSde(const mf_carve& c)
 {
-    return {float3(c.center[0], c.center[1], c.center[2]), c.radius};
+    return {float3(c.center[0], c.center[1], c.center[2]), c.radius, c.op, 0u, 0u, 0u};
 }
 
 CarveGrid buildCarveGrid(const std::vector<mf_carve>& carves)
@@ -123,18 +131,52 @@ CarveGrid buildCarveGrid(const std::vector<mf_carve>& carves)
     std::sort(entries.begin(), entries.end());
     entries.erase(std::unique(entries.begin(), entries.end()), entries.end());
 
+    // Entries are sorted by slot and then carve, so each slot's run is already
+    // in the order the carves were added; merging the globals in keeps it so.
+    // Empty slots point at the globals alone.
     CarveGrid grid;
-    grid.cells.assign(slotCount, SdeCarveCell{0, 0});
-    grid.carves.reserve(global.size() + entries.size());
-    for (uint32_t i : global)
-        grid.carves.push_back(toSde(carves[i]));
     grid.globalCount = static_cast<uint32_t>(global.size());
-    for (const auto& [slot, carve] : entries) {
+    grid.cells.assign(slotCount, SdeCarveCell{0, grid.globalCount});
+    size_t usedSlots = 0;
+    for (size_t e = 0; e < entries.size(); ++e)
+        usedSlots += e == 0 || entries[e].first != entries[e - 1].first;
+    const size_t total = global.size() * (1 + usedSlots) + entries.size();
+    grid.carves.reserve(total);
+    grid.sources.reserve(total);
+    const auto append = [&](uint32_t i) {
+        grid.carves.push_back(toSde(carves[i]));
+        grid.sources.push_back(i);
+    };
+    for (uint32_t i : global)
+        append(i);
+    for (size_t e = 0; e < entries.size();) {
+        const uint32_t slot = entries[e].first;
         SdeCarveCell& cell = grid.cells[slot];
-        if (cell.count == 0)
-            cell.offset = static_cast<uint32_t>(grid.carves.size());
-        ++cell.count;
-        grid.carves.push_back(toSde(carves[carve]));
+        cell.offset = static_cast<uint32_t>(grid.carves.size());
+        size_t g = 0;
+        for (; e < entries.size() && entries[e].first == slot; ++e) {
+            for (; g < global.size() && global[g] < entries[e].second; ++g)
+                append(global[g]);
+            append(entries[e].second);
+        }
+        for (; g < global.size(); ++g)
+            append(global[g]);
+        cell.count = static_cast<uint32_t>(grid.carves.size()) - cell.offset;
+    }
+
+    for (size_t i = 0; i < carves.size(); ++i) {
+        const mf_carve& c = carves[i];
+        if (c.op != MF_CARVE_ADD)
+            continue;
+        grid.hasAdds = true;
+        if (isGlobal[i])
+            continue; // evaluated everywhere, so the air cap needn't allow for it
+        grid.addMin = float3(std::min(grid.addMin.x, c.center[0] - c.radius),
+                             std::min(grid.addMin.y, c.center[1] - c.radius),
+                             std::min(grid.addMin.z, c.center[2] - c.radius));
+        grid.addMax = float3(std::max(grid.addMax.x, c.center[0] + c.radius),
+                             std::max(grid.addMax.y, c.center[1] + c.radius),
+                             std::max(grid.addMax.z, c.center[2] + c.radius));
     }
     return grid;
 }
@@ -155,7 +197,8 @@ bool isValid(const mf_planet_params& p)
 bool isValid(const mf_carve& c)
 {
     return c.radius > 0.0f && isFinite(c.radius) && isFinite(c.center[0]) && isFinite(c.center[1])
-        && isFinite(c.center[2]);
+        && isFinite(c.center[2]) && (c.op == MF_CARVE_SUBTRACT || c.op == MF_CARVE_ADD) && c.reserved[0] == 0
+        && c.reserved[1] == 0 && c.reserved[2] == 0;
 }
 
 float evalSde(const mf_context& ctx, float3 p)
@@ -165,9 +208,9 @@ float evalSde(const mf_context& ctx, float3 p)
 }
 
 // With c the box centre and h its half-diagonal, every carve whose sphere
-// comes within h of c is applied at c; the rest can't touch the box. Then
-// d > h means the box is air and d < -h means it's solid. (Point evaluation
-// can't be used directly: in rock the grid caps depth, so big boxes would
+// comes within h of c is applied at c, in order; the rest can't touch the
+// box. Then d > h means the box is air and d < -h means it's solid. (Point
+// evaluation can't be used directly: the grid caps |d|, so big boxes would
 // never come out solid once any carve exists.)
 mf_box_class classifyBox(const mf_context& ctx, float3 lo, float3 hi)
 {
@@ -194,9 +237,8 @@ mf_box_class classifyBox(const mf_context& ctx, float3 lo, float3 hi)
         }
         walkCells = cellCount <= ctx.carves.size();
     }
-    if (walkCells) {
-        for (uint32_t i = 0; i < grid.globalCount; ++i)
-            d = sdeApplyCarve(d, c, grid.carves[i]);
+    if (walkCells && !grid.hasAdds) {
+        // Subtracts commute and repeat harmlessly, so any order will do.
         const uint32_t mask = static_cast<uint32_t>(grid.cells.size() - 1);
         for (int x = lo3[0]; x <= hi3[0]; ++x)
             for (int y = lo3[1]; y <= hi3[1]; ++y)
@@ -205,6 +247,27 @@ mf_box_class classifyBox(const mf_context& ctx, float3 lo, float3 hi)
                     for (uint32_t j = 0; j < cell.count; ++j)
                         d = sdeApplyCarve(d, c, grid.carves[cell.offset + j]);
                 }
+    } else if (walkCells) {
+        // Adds don't commute with subtracts: gather each carve once, then
+        // apply them in the order they were added.
+        thread_local std::vector<uint32_t> found;
+        found.clear();
+        try {
+            const uint32_t mask = static_cast<uint32_t>(grid.cells.size() - 1);
+            for (int x = lo3[0]; x <= hi3[0]; ++x)
+                for (int y = lo3[1]; y <= hi3[1]; ++y)
+                    for (int z = lo3[2]; z <= hi3[2]; ++z) {
+                        const SdeCarveCell cell = grid.cells[sdeCarveSlot(x, y, z, mask)];
+                        found.insert(found.end(), grid.sources.begin() + cell.offset,
+                                     grid.sources.begin() + cell.offset + cell.count);
+                    }
+        } catch (const std::bad_alloc&) {
+            return MF_BOX_SURFACE; // the answer that never skips anything
+        }
+        std::sort(found.begin(), found.end());
+        found.erase(std::unique(found.begin(), found.end()), found.end());
+        for (uint32_t i : found)
+            d = sdeApplyCarve(d, c, toSde(ctx.carves[i]));
     } else {
         for (const mf_carve& carve : ctx.carves)
             d = sdeApplyCarve(d, c, toSde(carve));
@@ -659,8 +722,12 @@ mf_result mf_get_carve_grid(const mf_context* ctx, mf_carve_grid* out_grid)
         return MF_ERROR_INVALID_ARGUMENT;
     const CarveGrid& g = ctx->grid;
     *out_grid = {reinterpret_cast<const mf_carve_cell*>(g.cells.data()),
-                 reinterpret_cast<const mf_carve*>(g.carves.data()), static_cast<uint32_t>(g.cells.size()),
-                 static_cast<uint32_t>(g.carves.size()), g.globalCount};
+                 reinterpret_cast<const mf_carve*>(g.carves.data()),
+                 static_cast<uint32_t>(g.cells.size()),
+                 static_cast<uint32_t>(g.carves.size()),
+                 g.globalCount,
+                 {g.addMin.x, g.addMin.y, g.addMin.z},
+                 {g.addMax.x, g.addMax.y, g.addMax.z}};
     return MF_OK;
 }
 

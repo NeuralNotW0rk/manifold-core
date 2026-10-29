@@ -15,6 +15,8 @@ struct SdeCarveGrid
     uint cellMask;
     uint globalCount;
     uint listedCount;
+    float3 addMin;
+    float3 addMax;
 };
 SdeCarveCell sdeLoadCarveCell(SdeCarveGrid grid, uint slot) { return gCarveCells[slot]; }
 SdeCarve sdeLoadCarve(SdeCarveGrid grid, uint index) { return gCarves[index]; }

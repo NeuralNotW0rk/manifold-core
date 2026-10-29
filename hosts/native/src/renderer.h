@@ -46,8 +46,9 @@ private:
         VkSemaphore imageAcquired = VK_NULL_HANDLE;
         VkFence inFlight = VK_NULL_HANDLE;
 
-        // Copies of the carve grid, one set per frame in flight so uploading
-        // never races a frame the GPU is still drawing.
+        // This frame's constants and copy of the carve grid, one set per frame
+        // in flight so uploading never races a frame the GPU is still drawing.
+        UploadBuffer constants;
         UploadBuffer carveCells;
         UploadBuffer carves;
     };
@@ -63,7 +64,7 @@ private:
     VkDeviceAddress upload(UploadBuffer& b, const void* data, VkDeviceSize bytes);
     void createUploadBuffer(UploadBuffer& b, VkDeviceSize capacity);
     void destroy(UploadBuffer& b);
-    void record(VkCommandBuffer cmd, uint32_t imageIndex, const FrameConstants& constants);
+    void record(VkCommandBuffer cmd, uint32_t imageIndex, VkDeviceAddress constants);
 
     SDL_Window* window_;
 

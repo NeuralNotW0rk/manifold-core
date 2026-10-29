@@ -44,6 +44,8 @@ struct SdeCarveGrid {
     uint cellMask;
     uint globalCount;
     uint listedCount;
+    float3 addMin;
+    float3 addMax;
 };
 inline SdeCarveCell sdeLoadCarveCell(const SdeCarveGrid& grid, uint slot) { return grid.cells[slot]; }
 inline SdeCarve sdeLoadCarve(const SdeCarveGrid& grid, uint index) { return grid.carves[index]; }
