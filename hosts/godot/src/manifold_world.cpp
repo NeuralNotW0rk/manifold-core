@@ -96,10 +96,12 @@ void ManifoldWorld::_ready()
     shape_->set_disabled(true);
     body_->add_child(shape_);
 
-    // With the raymarcher drawing the planet, the mesh is for physics and only
-    // casts shadows, so nearby terrain still shadows itself in Godot's lighting.
+    // With the raymarcher drawing the planet, the mesh is only for physics
+    // (body_ holds the collision): the raymarcher shadows the terrain itself,
+    // and the mesh, built at mesh_detail rather than at each pixel's detail,
+    // would cast shadows of bumps the drawn surface doesn't have.
     if (raymarch_material_.is_valid())
-        mesh_instance_->set_cast_shadows_setting(godot::GeometryInstance3D::SHADOW_CASTING_SETTING_SHADOWS_ONLY);
+        mesh_instance_->set_visible(false);
 }
 
 void ManifoldWorld::update_raymarch_material()
