@@ -137,13 +137,15 @@ proves everything.
 Fractals have detail at every scale, and drawing or meshing all of it
 wastes time on features too small to see and makes them sparkle. With a
 `detail` (`sdeWorld`'s last argument, `mf_mesh_params.detail`,
-`mf_sde_eval_detail`), a fractal's loop stops once the features it adds are
-smaller than that many metres, blending its last two levels so the surface
-changes smoothly as detail does. ManifoldWorld's `draw_detail` sets it to a
-pixel's footprint along each ray (1 pixel by default), and `mesh_detail` to a
-multiple of the cell size (1 by default). In the caves inside Mandelbox and
-the snow stadium this meshes 2.4x faster at 0.5 m cells and draws about 30%
-faster; Butterweed, which shrinks only 1.5x per pass, gains 1.2-1.4x.
+`mf_sde_eval_detail`), a fractal's loop stops once what it adds is smaller
+than that many metres, judged against the whole fractal's extent (so the
+tree planet's canopies, built by many passes that each shrink little, stay),
+and blends its last two levels so the surface changes smoothly as detail
+does. ManifoldWorld's `draw_detail` sets it to a pixel's footprint along
+each ray (1 pixel by default), and `mesh_detail` to a multiple of the cell
+size (1 by default). Meshing caves at 0.5 m cells is 1.7x faster in
+Mandelbox, 1.4x in the snow stadium and 1.1-1.2x in Butterweed, with
+simpler collision meshes.
 
 The raymarched view also darkens hollows with ambient occlusion taken from
 the distance field: five samples step out along the surface normal, and
@@ -152,6 +154,18 @@ overhead. Its reach scales with distance from the camera, and the outer
 samples run at coarse detail, so it costs about 0.1-0.4 ms a frame at 720p.
 Without it, pixel-sized fractal bumps lit by the sun read as speckle;
 ManifoldWorld's `ambient_occlusion` sets its strength (1 by default, 0 off).
+
+Caves are lit from the distance field too (uniforms in `terrain.gdshader`,
+each 0 to turn off). Sunlight is shadowed by marching toward the sun from
+each hit, so it reaches caves only through real openings and fractals cast
+soft shadows on the ground. Two terms measure how enclosed a place is: the
+number of steps the view ray needed (`step_occlusion`), which grows in
+narrow, cluttered places, and `openness`, samples along the normal out to
+about 80 m, which a tunnel's far wall cuts short and a chamber doesn't. They
+dim ambient light, and drive `cave_fill`: a soft light that travels with
+the viewer and fades over `cave_fill_range` metres rather than by inverse
+square, so open surfaces nearby catch it while passages and recesses fall
+into darkness. Together they cost about 1-2 ms a frame at 720p in caves.
 
 Fractals reach shaders in one of two ways (see `manifold/shared/sde_fractal.h`):
 `sde_fractal_interpreter.h` reads the steps from a buffer and runs any fractal
@@ -200,6 +214,6 @@ for an engine-agnostic core, with an engine spike added before ML.
    (replace, union, subtract, intersect, rounded joins) ✓; Voronoi regions, each
    the planet or its own copy of the fractal (turned, scaled, anchored by seed),
    morphing across bands ✓; detail by distance (iterations stop at a pixel's or a
-   cell's size, blending levels) ✓; ambient occlusion ✓; next, lighting
-   the caves inside fractals
+   cell's size, blending levels) ✓; ambient occlusion ✓; cave lighting
+   (sun shadows, enclosure from ray steps and openness, a viewer-carried fill) ✓
 6. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

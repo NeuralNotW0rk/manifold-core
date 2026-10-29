@@ -45,6 +45,31 @@ uniform float detail_pixels = 1.0;
 // ManifoldWorld.ambient_occlusion sets the strength.
 uniform float ao_strength = 1.0;
 uniform float ao_radius = 0.04;
+// Cave light, all from the distance field (0 turns each off):
+//   step_occlusion: darker where the view ray needed many steps, which it
+//     does in narrow, cluttered places and grazing past walls.
+//   openness: darker where the space around the surface is small, measured
+//     out to about 80 m, so light gathers in chambers and fades down tunnels.
+//   sun_shadows: sunlight only where the sun is in view of the surface.
+// The first two dim ambient light, and direct light by ao_light_affect.
+uniform float step_occlusion = 0.5;
+uniform float openness = 1.0;
+uniform float sun_shadows = 1.0;
+uniform float shadow_softness = 12.0;
+uniform float ao_light_affect = 0.5;
+// A soft light that travels with the viewer and reveals the shape around
+// it: its strength is the occlusion above (so open surfaces catch it and
+// passages swallow it), fading over cave_fill_range metres rather than by
+// inverse square. 0 turns it off.
+uniform float cave_fill = 1.0;
+uniform float cave_fill_range = 150.0;
+uniform vec3 cave_fill_color : source_color = vec3(1.0, 0.92, 0.8);
+
+// The hit, for light().
+varying vec3 hit_world;
+varying vec3 hit_normal;
+varying float hit_t;
+varying float hit_detail;
 
 struct SdeCarveGrid
 {
@@ -174,6 +199,42 @@ float sde_ao(vec3 p, vec3 n, float radius, float detail)
     return clamp(1.0 - ao_strength * occluded / most, 0.0, 1.0);
 }
 
+// How open the space around the surface at p is, from 0 (enclosed) to 1:
+// samples along the normal n at 1, 3, 9, 27 and 81 m, each counting the
+// share of its distance that's clear. In a narrow passage the normal meets
+// the far wall within metres; in a chamber it runs clear.
+float sde_openness(vec3 p, vec3 n, float detail)
+{
+    float open = 0.0;
+    float h = 1.0;
+    for (int i = 0; i < 5; i++) {
+        float d = map(p + n * h, max(detail, 0.25 * h));
+        open += clamp(d / h, 0.0, 1.0);
+        h *= 3.0;
+    }
+    return open / 5.0;
+}
+
+// How much of the sun a surface point sees, from 0 to 1, marching from p
+// toward it. Near misses on the way soften the edge (softness: higher is
+// sharper). Rays still among rock after their steps count as shadowed:
+// deep in a cave, that's nearly always right.
+float sde_sun(vec3 p, vec3 dir, float detail, float softness)
+{
+    float lit = 1.0;
+    float s = 0.0;
+    for (int i = 0; i < 96; i++) {
+        float d = map(p + dir * s, max(detail, 0.002 * s));
+        if (d < 0.0005 * s + 0.005)
+            return 0.0;
+        lit = min(lit, softness * d / max(s, 0.01));
+        s += d;
+        if (s > max_distance)
+            return clamp(lit, 0.0, 1.0);
+    }
+    return 0.0;
+}
+
 void vertex()
 {
     // The 2x2 quad covers the screen whatever the camera does.
@@ -192,7 +253,9 @@ void fragment()
     float footprint = detail_pixels * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
     float t = 0.0;
     bool hit = false;
+    int steps = 0;
     for (int i = 0; i < max_steps && t < max_distance; i++) {
+        steps = i;
         float d = map(ro + rd * t, footprint * t);
         if (d < sdeHitThreshold(t)) {
             hit = true;
@@ -218,10 +281,23 @@ void fragment()
 
     ALBEDO = albedo;
     ROUGHNESS = 0.9;
-    if (ao_strength > 0.0) {
-        AO = sde_ao(p, n, max(ao_radius * t, 0.05), footprint * t);
-        AO_LIGHT_AFFECT = 1.0; // nothing else shadows the caves yet
-    }
+    // Near occlusion shades crevices; openness and the ray's steps say how
+    // enclosed the place is. The fill takes the near term only halfway, so
+    // it shades the cave's shape without dimming it all.
+    float near = 1.0;
+    if (ao_strength > 0.0)
+        near = sde_ao(p, n, max(ao_radius * t, 0.05), footprint * t);
+    float enclosed = 1.0 - step_occlusion * min(float(steps) / 96.0, 1.0);
+    if (openness > 0.0)
+        enclosed *= mix(1.0, sde_openness(p, n, footprint * t), openness);
+    AO = near * enclosed;
+    AO_LIGHT_AFFECT = ao_light_affect;
+    float fill = cave_fill * enclosed * mix(1.0, near, 0.5) * exp(-t / cave_fill_range);
+    EMISSION = albedo * cave_fill_color * fill;
+    hit_world = p;
+    hit_normal = n;
+    hit_t = t;
+    hit_detail = footprint * t;
     NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
     // Godot lights (and shadows) a fragment at VERTEX, which here is the quad
     // in front of the camera; LIGHT_VERTEX moves that to the raymarched hit.
@@ -229,4 +305,17 @@ void fragment()
     LIGHT_VERTEX = view_hit.xyz;
     vec4 clip = PROJECTION_MATRIX * view_hit;
     DEPTH = clip.z / clip.w;
+}
+
+// Diffuse only (the terrain is rough), with sunlight shadowed by the field.
+// Other lights fall off as Godot has them.
+void light()
+{
+    float shadow = 1.0;
+    if (LIGHT_IS_DIRECTIONAL && sun_shadows > 0.0 && dot(NORMAL, LIGHT) > 0.0) {
+        vec3 dir = normalize((INV_VIEW_MATRIX * vec4(LIGHT, 0.0)).xyz);
+        vec3 start = hit_world + hit_normal * (0.002 * hit_t + 0.02);
+        shadow = mix(1.0, sde_sun(start, dir, hit_detail, shadow_softness), sun_shadows);
+    }
+    DIFFUSE_LIGHT += clamp(dot(NORMAL, LIGHT), 0.0, 1.0) * ATTENUATION * shadow * LIGHT_COLOR / PI;
 }
