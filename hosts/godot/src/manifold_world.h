@@ -1,5 +1,7 @@
 #pragma once
 
+#include "manifold_fractal.h"
+
 #include <manifold.h>
 
 #include <godot_cpp/classes/array_mesh.hpp>
@@ -25,10 +27,15 @@ namespace manifold_godot {
 // thread only installs the finished mesh; the first mesh is built in place.
 //
 // With a raymarch_material (terrain.gdshader), that shader draws the whole
-// world and the mesh only casts shadows; ManifoldWorld keeps the shader's
-// uniforms and carve grid textures up to date. The world is the planet or a
-// fractal preset; for a fractal, ManifoldWorld recompiles the shader with
-// its steps baked in (mf_fractal_source).
+// world on a screen quad ManifoldWorld adds, in the editor too, and the mesh
+// only casts shadows. ManifoldWorld draws with a copy of the material, so the
+// scene never saves the uniforms, carve grid textures or generated shader
+// code it keeps up to date there.
+//
+// The world is the planet, or the `fractal` resource when one is set. For a
+// fractal, the copy's shader is recompiled with its steps baked in
+// (mf_fractal_source), and editing the resource's folds in the inspector
+// rebuilds the shader (and, in a running game, the mesh) live.
 class ManifoldWorld : public godot::Node3D {
     GDCLASS(ManifoldWorld, godot::Node3D)
 
@@ -49,8 +56,14 @@ public:
                    bool add);
     // Distance along the ray to the surface, or -1 on a miss.
     float raycast(const godot::Vector3& from, const godot::Vector3& direction, float max_distance) const;
-    // The world: -1 for the planet, else an mf_fractal_preset_id sized to the
-    // planet. Changing it clears the carves and rebuilds the mesh.
+    // The fractal, or null for the planet. Setting it clears the carves.
+    void set_fractal(const godot::Ref<ManifoldFractal>& fractal);
+    godot::Ref<ManifoldFractal> get_fractal() const { return fractal_; }
+    // Picks a preset: sets `fractal` to an editable copy of
+    // mf_fractal_preset_id `world` sized to the planet, or to null for -1.
+    // Reads back as the preset picked last, or kCustomWorld once `fractal`
+    // is set some other way.
+    static constexpr int kCustomWorld = -2;
     void set_world(int world);
     int get_world() const { return world_; }
     // The surface point straight out from the planet centre along `direction`.
@@ -97,6 +110,9 @@ private:
     void run_pending_job(); // WorkerThreadPool entry point
     void collect_finished_job(bool wait);
 
+    void apply_fractal(bool clear_carves);
+    void on_fractal_changed(); // coalesces edits into one apply per frame
+    void apply_pending_fractal();
     void update_raymarch_material();
     void specialise_raymarch_shader();
     godot::Vector3 planet_center() const;
@@ -108,9 +124,12 @@ private:
     float cell_size_ = 0.5f;
     int cells_ = 64;
     godot::Ref<godot::Material> material_;
-    godot::Ref<godot::ShaderMaterial> raymarch_material_;
-    godot::String raymarch_template_; // the material's shader code before specialising
+    godot::Ref<godot::ShaderMaterial> raymarch_material_; // as set; never modified
+    godot::Ref<godot::ShaderMaterial> draw_material_;     // the copy the quad draws with
+    godot::MeshInstance3D* screen_quad_ = nullptr;
+    godot::Ref<ManifoldFractal> fractal_;
     int world_ = -1;
+    bool fractal_pending_ = false;
 
     godot::MeshInstance3D* mesh_instance_ = nullptr;
     godot::StaticBody3D* body_ = nullptr;

@@ -6,9 +6,6 @@
 [sub_resource type="ShaderMaterial" id="TerrainRaymarch"]
 shader = ExtResource("2_terrain")
 
-[sub_resource type="QuadMesh" id="ScreenQuad"]
-size = Vector2(2, 2)
-
 [sub_resource type="StandardMaterial3D" id="Terrain"]
 albedo_color = Color(0.33, 0.45, 0.24, 1)
 roughness = 0.9
@@ -52,8 +49,3 @@ shape = SubResource("PlayerShape")
 [node name="Camera3D" type="Camera3D" parent="Player"]
 position = Vector3(0, 0.7, 0)
 
-[node name="RaymarchedTerrain" type="MeshInstance3D" parent="Player/Camera3D"]
-mesh = SubResource("ScreenQuad")
-surface_material_override/0 = SubResource("TerrainRaymarch")
-cast_shadow = 0
-extra_cull_margin = 16384.0

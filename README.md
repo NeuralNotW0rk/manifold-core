@@ -25,6 +25,10 @@ Hosts that link C++ (native, Godot) link Manifold statically. Hosts that can't
 (`hosts/dotnet`, Unity) would load it as a DLL (see the shared presets under
 Building).
 
+Godot is the primary host: new features land and are tested there first. The
+core stays engine-agnostic behind `manifold.h` and the shared shader headers,
+and the native host stays a lean reference and performance baseline.
+
 ## Rules for Manifold
 
 - Hosts reach Manifold only through `manifold.h`: C types and POD structs,
@@ -87,9 +91,16 @@ the Godot editor and press Play. `terrain.gdshader` raymarches the planet using
 the shared headers as-is and writes depth, so Godot lights it. Around the
 player, a Surface Nets mesh gives Jolt something to collide with and casts
 shadows. Click to capture the mouse, WASD to walk, Space to jump, left click to
-dig, right click to fill, Esc to release the mouse. ManifoldWorld's `world`
-property (or `-- --world N` on the command line) picks a fractal preset
-instead of the planet, and the shader is rebuilt with that fractal baked in.
+dig, right click to fill, Esc to release the mouse.
+
+ManifoldWorld draws in the editor viewport too. Its `fractal` property makes
+the world a fractal instead of the planet: a ManifoldFractal resource with
+`head`, `loop` and `tail` lists of ManifoldFold steps, plus `iterations` and
+a scale in metres. Pick a preset from the `world` dropdown (or pass
+`-- --world N` on the command line) to get an editable copy of it, then edit
+its folds in the inspector; the shader is rebuilt with the steps baked in on
+every edit, and a running game remeshes too. Edits Manifold rejects, such as
+a zero scale, leave the world as it was and print a warning.
 
 Fractals reach shaders in one of two ways (see `manifold/shared/sde_fractal.h`):
 `sde_fractal_interpreter.h` reads the steps from a buffer and runs any fractal
@@ -133,5 +144,6 @@ for an engine-agnostic core, with an engine spike added before ML.
    from the shared headers ✓, and remeshing on a worker thread ✓
 5. Fractals: folds composed as data after PySpace (`mf_set_fractal`, `sde_fractal.h`),
    with its demo scenes as presets ✓; shaders specialised per fractal
-   (`mf_fractal_source`) in the native and Godot hosts ✓; then hybrids with the planet
+   (`mf_fractal_source`) in the native and Godot hosts ✓; CPU evaluation in batches ✓;
+   fractals authored as Godot resources and edited live ✓; then hybrids with the planet
 6. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

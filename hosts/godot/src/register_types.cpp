@@ -10,8 +10,11 @@ namespace {
 
 void initialize(godot::ModuleInitializationLevel level)
 {
-    if (level == godot::MODULE_INITIALIZATION_LEVEL_SCENE)
-        GDREGISTER_CLASS(manifold_godot::ManifoldWorld);
+    if (level != godot::MODULE_INITIALIZATION_LEVEL_SCENE)
+        return;
+    GDREGISTER_CLASS(manifold_godot::ManifoldFold);
+    GDREGISTER_CLASS(manifold_godot::ManifoldFractal);
+    GDREGISTER_CLASS(manifold_godot::ManifoldWorld);
 }
 
 void uninitialize(godot::ModuleInitializationLevel)

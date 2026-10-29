@@ -3,6 +3,7 @@
 #include <godot_cpp/classes/engine.hpp>
 #include <godot_cpp/classes/image.hpp>
 #include <godot_cpp/classes/image_texture.hpp>
+#include <godot_cpp/classes/quad_mesh.hpp>
 #include <godot_cpp/classes/shader.hpp>
 #include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/worker_thread_pool.hpp>
@@ -67,6 +68,22 @@ void ManifoldWorld::_ready()
     if (!context_)
         return;
     godot::UtilityFunctions::print("Manifold API v", get_api_version(), " ready");
+
+    // The raymarcher draws in the editor too, so fractals can be edited live.
+    // Its quad covers the screen from any camera (see terrain.gdshader), so
+    // only culling needs it to be everywhere.
+    godot::Ref<godot::QuadMesh> quad;
+    quad.instantiate();
+    quad->set_size(godot::Vector2(2.0f, 2.0f));
+    screen_quad_ = memnew(godot::MeshInstance3D);
+    screen_quad_->set_mesh(quad);
+    screen_quad_->set_cast_shadows_setting(godot::GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+    screen_quad_->set_custom_aabb(godot::AABB(Vector3(-1.0e7f, -1.0e7f, -1.0e7f), Vector3(2.0e7f, 2.0e7f, 2.0e7f)));
+    screen_quad_->set_material_override(draw_material_);
+    add_child(screen_quad_, false, INTERNAL_MODE_FRONT);
+    if (fractal_.is_valid())
+        specialise_raymarch_shader();
+    update_raymarch_material();
     if (godot::Engine::get_singleton()->is_editor_hint())
         return;
 
@@ -83,18 +100,15 @@ void ManifoldWorld::_ready()
     // casts shadows, so nearby terrain still shadows itself in Godot's lighting.
     if (raymarch_material_.is_valid())
         mesh_instance_->set_cast_shadows_setting(godot::GeometryInstance3D::SHADOW_CASTING_SETTING_SHADOWS_ONLY);
-    if (world_ >= 0)
-        specialise_raymarch_shader();
-    update_raymarch_material();
 }
 
 void ManifoldWorld::update_raymarch_material()
 {
-    if (!context_ || raymarch_material_.is_null())
+    if (!context_ || draw_material_.is_null())
         return;
     mf_planet_params planet{};
     mf_get_planet_params(context_, &planet);
-    auto& m = *raymarch_material_.ptr();
+    auto& m = *draw_material_.ptr();
     m.set_shader_parameter("planet_center", Vector3(planet.center[0], planet.center[1], planet.center[2]));
     m.set_shader_parameter("planet_radius", planet.radius);
     m.set_shader_parameter("planet_amplitude", planet.amplitude);
@@ -144,14 +158,18 @@ void ManifoldWorld::update_raymarch_material()
 
 void ManifoldWorld::specialise_raymarch_shader()
 {
-    if (!context_ || raymarch_material_.is_null() || raymarch_material_->get_shader().is_null())
+    if (!context_ || draw_material_.is_null() || raymarch_material_->get_shader().is_null())
         return;
-    if (raymarch_template_.is_empty())
-        raymarch_template_ = raymarch_material_->get_shader()->get_code();
+    const godot::Ref<godot::Shader> original = raymarch_material_->get_shader();
+    if (fractal_.is_null()) {
+        draw_material_->set_shader(original);
+        return;
+    }
+    const godot::String code = original->get_code();
     const godot::String begin = "// MANIFOLD_FRACTAL_BEGIN";
     const godot::String end = "// MANIFOLD_FRACTAL_END";
-    const int64_t from = raymarch_template_.find(begin);
-    const int64_t to = raymarch_template_.find(end);
+    const int64_t from = code.find(begin);
+    const int64_t to = code.find(end);
     if (from < 0 || to < from) {
         godot::UtilityFunctions::push_error("ManifoldWorld: the raymarch shader has no MANIFOLD_FRACTAL markers");
         return;
@@ -165,39 +183,84 @@ void ManifoldWorld::specialise_raymarch_shader()
 
     godot::Ref<godot::Shader> shader;
     shader.instantiate();
-    shader->set_code(raymarch_template_.substr(0, from) + begin + "\n" + godot::String::utf8(source.c_str())
-                     + raymarch_template_.substr(to));
-    raymarch_material_->set_shader(shader);
+    shader->set_code(code.substr(0, from) + begin + "\n" + godot::String::utf8(source.c_str()) + code.substr(to));
+    draw_material_->set_shader(shader);
+}
+
+void ManifoldWorld::set_fractal(const godot::Ref<ManifoldFractal>& fractal)
+{
+    if (fractal == fractal_)
+        return;
+    const godot::Callable callback(this, "_on_fractal_changed");
+    if (fractal_.is_valid() && fractal_->is_connected("changed", callback))
+        fractal_->disconnect("changed", callback);
+    fractal_ = fractal;
+    if (fractal_.is_valid())
+        fractal_->connect("changed", callback);
+    world_ = fractal_.is_null() ? -1 : kCustomWorld;
+    apply_fractal(true);
 }
 
 void ManifoldWorld::set_world(int world)
 {
-    world = std::clamp(world, -1, static_cast<int>(MF_FRACTAL_PRESET_COUNT) - 1);
-    if (!context_ || world == world_)
+    world = std::clamp(world, kCustomWorld, static_cast<int>(MF_FRACTAL_PRESET_COUNT) - 1);
+    if (!context_ || world == world_ || world == kCustomWorld)
+        return;
+    mf_planet_params planet{};
+    mf_get_planet_params(context_, &planet);
+    set_fractal(world < 0 ? godot::Ref<ManifoldFractal>() : ManifoldFractal::from_preset(world, planet.radius));
+    world_ = world;
+    notify_property_list_changed(); // so the inspector shows the new fractal
+}
+
+// Hands the fractal (or the planet) to Manifold and redraws. On a new world
+// the carves go and the mesh is rebuilt in place, so nothing stands on the
+// old world's mesh; an edit keeps them and remeshes in the background.
+void ManifoldWorld::apply_fractal(bool clear_carves)
+{
+    if (!context_)
         return;
     collect_finished_job(true); // its clone has the old world
-    if (world < 0) {
-        mf_set_fractal(context_, nullptr, nullptr, 0);
+    mf_result result = MF_OK;
+    if (fractal_.is_null()) {
+        result = mf_set_fractal(context_, nullptr, nullptr, 0);
     } else {
         mf_planet_params planet{};
         mf_get_planet_params(context_, &planet);
         mf_fractal_params params{};
-        mf_fold steps[MF_MAX_FRACTAL_STEPS];
-        uint32_t count = 0;
-        if (mf_fractal_preset(static_cast<uint32_t>(world), planet.center, planet.radius, &params, steps,
-                              MF_MAX_FRACTAL_STEPS, &count)
-                != MF_OK
-            || mf_set_fractal(context_, &params, steps, count) != MF_OK)
-            return;
+        std::vector<mf_fold> steps;
+        fractal_->to_manifold(planet.center, params, steps);
+        result = mf_set_fractal(context_, &params, steps.data(), static_cast<uint32_t>(steps.size()));
     }
-    world_ = world;
-    mf_carve_clear(context_);
-    has_mesh_ = false; // rebuild in place, so nothing stands on the old world's mesh
+    if (result != MF_OK) {
+        godot::UtilityFunctions::push_warning(
+            "ManifoldWorld: Manifold rejected the fractal, so the world is unchanged. It needs at least one shape, "
+            "at most 64 steps, and every fold's values in range (see mf_fold_op in manifold.h).");
+        return;
+    }
+    if (clear_carves) {
+        mf_carve_clear(context_);
+        has_mesh_ = false;
+    }
     dirty_ = true;
     if (is_node_ready()) {
         specialise_raymarch_shader();
         update_raymarch_material();
     }
+}
+
+void ManifoldWorld::on_fractal_changed()
+{
+    if (fractal_pending_)
+        return;
+    fractal_pending_ = true;
+    callable_mp(this, &ManifoldWorld::apply_pending_fractal).call_deferred();
+}
+
+void ManifoldWorld::apply_pending_fractal()
+{
+    fractal_pending_ = false;
+    apply_fractal(false);
 }
 
 float ManifoldWorld::outer_radius() const
@@ -439,10 +502,12 @@ void ManifoldWorld::set_material(const godot::Ref<godot::Material>& material)
 void ManifoldWorld::set_raymarch_material(const godot::Ref<godot::ShaderMaterial>& material)
 {
     raymarch_material_ = material;
-    raymarch_template_ = godot::String();
+    draw_material_ = material.is_valid() ? godot::Ref<godot::ShaderMaterial>(material->duplicate())
+                                         : godot::Ref<godot::ShaderMaterial>();
+    if (screen_quad_)
+        screen_quad_->set_material_override(draw_material_);
     if (is_node_ready()) {
-        if (world_ >= 0)
-            specialise_raymarch_shader();
+        specialise_raymarch_shader();
         update_raymarch_material();
     }
 }
@@ -462,6 +527,9 @@ void ManifoldWorld::_bind_methods()
     ClassDB::bind_method(D_METHOD("surface_point", "direction"), &ManifoldWorld::surface_point);
     ClassDB::bind_method(D_METHOD("set_world", "world"), &ManifoldWorld::set_world);
     ClassDB::bind_method(D_METHOD("get_world"), &ManifoldWorld::get_world);
+    ClassDB::bind_method(D_METHOD("set_fractal", "fractal"), &ManifoldWorld::set_fractal);
+    ClassDB::bind_method(D_METHOD("get_fractal"), &ManifoldWorld::get_fractal);
+    ClassDB::bind_method(D_METHOD("_on_fractal_changed"), &ManifoldWorld::on_fractal_changed);
     ClassDB::bind_method(D_METHOD("up_at", "position"), &ManifoldWorld::up_at);
     ClassDB::bind_method(D_METHOD("get_last_mesh_ms"), &ManifoldWorld::get_last_mesh_ms);
     ClassDB::bind_method(D_METHOD("get_last_install_ms"), &ManifoldWorld::get_last_install_ms);
@@ -481,10 +549,14 @@ void ManifoldWorld::_bind_methods()
     ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "viewer_path", godot::PROPERTY_HINT_NODE_PATH_VALID_TYPES,
                               "Node3D"),
                  "set_viewer_path", "get_viewer_path");
+    // A preset picker: `fractal` holds (and saves) what it picks.
     ADD_PROPERTY(PropertyInfo(Variant::INT, "world", godot::PROPERTY_HINT_ENUM,
-                              "Planet:-1,Mandelbox:0,Menger sponge:1,Sierpinski tetrahedron:2,Mausoleum:3,"
-                              "Tree planet:4,Snow stadium:5,Butterweed hills:6"),
+                              "Custom:-2,Planet:-1,Mandelbox:0,Menger sponge:1,Sierpinski tetrahedron:2,Mausoleum:3,"
+                              "Tree planet:4,Snow stadium:5,Butterweed hills:6",
+                              godot::PROPERTY_USAGE_EDITOR),
                  "set_world", "get_world");
+    ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "fractal", godot::PROPERTY_HINT_RESOURCE_TYPE, "ManifoldFractal"),
+                 "set_fractal", "get_fractal");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "cell_size", godot::PROPERTY_HINT_RANGE, "0.05,8,0.05"),
                  "set_cell_size", "get_cell_size");
     ADD_PROPERTY(PropertyInfo(Variant::INT, "cells", godot::PROPERTY_HINT_RANGE, "8,256,8"), "set_cells",
