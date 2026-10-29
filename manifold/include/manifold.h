@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 5u
+#define MF_API_VERSION 6u
 
 typedef struct mf_context mf_context;
 
@@ -124,6 +124,21 @@ typedef struct mf_fold {
 #define MF_MAX_FRACTAL_STEPS 64u
 #define MF_MAX_FRACTAL_ITERATIONS 256u
 
+/* How a fractal and the planet make the world. With a blend radius, joins
+ * are rounded over about that many metres; the distance estimate stays as
+ * reliable as the two it combines. Rounding trusts both distances, though,
+ * and most fractals' estimates run well under the true distance away from
+ * their surface: within the fractal's bound, wherever its estimate is under
+ * the blend radius, a union raises the ground (and a subtract lowers it) by
+ * up to blend / 4, even far from the fractal. Blend suits fractals with
+ * accurate estimates (shapes with few folds); keep it 0 otherwise. */
+typedef enum mf_combine_op {
+    MF_COMBINE_REPLACE = 0,  /* the fractal alone */
+    MF_COMBINE_UNION = 1,    /* the planet and the fractal */
+    MF_COMBINE_SUBTRACT = 2, /* the planet with the fractal cut out of it */
+    MF_COMBINE_INTERSECT = 3 /* only where both are */
+} mf_combine_op;
+
 /* Steps [0, head_count) run once, then [head_count, head_count + loop_count)
  * repeat iterations times, then the rest run once. */
 typedef struct mf_fractal_params {
@@ -135,6 +150,8 @@ typedef struct mf_fractal_params {
     uint32_t iterations; /* <= MF_MAX_FRACTAL_ITERATIONS */
     uint32_t head_count;
     uint32_t loop_count;
+    uint32_t combine;    /* mf_combine_op; 0 (replace) when zero-initialised */
+    float blend;         /* metres, >= 0; 0 joins sharply */
 } mf_fractal_params;
 
 /* A step as the shared SDE code reads it: an mf_fold with its parameters
@@ -186,12 +203,13 @@ MF_API void mf_destroy(mf_context* ctx);
 MF_API mf_result mf_get_planet_params(const mf_context* ctx, mf_planet_params* out_params);
 MF_API mf_result mf_set_planet_params(mf_context* ctx, const mf_planet_params* params);
 
-/* Makes the world a fractal of count steps instead of the planet; count 0
- * (steps may then be NULL) goes back to the planet. Fails with
- * MF_ERROR_INVALID_ARGUMENT, leaving the world as it was, unless the params
- * and every step are valid (see mf_fold_op), count <= MF_MAX_FRACTAL_STEPS,
- * head_count + loop_count <= count, and at least one step is a shape.
- * Carves apply on top of whichever world is set. */
+/* Adds a fractal of count steps to the world, combined with the planet as
+ * params->combine says; count 0 (steps may then be NULL) goes back to the
+ * planet alone. Fails with MF_ERROR_INVALID_ARGUMENT, leaving the world as it
+ * was, unless the params and every step are valid (see mf_fold_op and
+ * mf_combine_op), count <= MF_MAX_FRACTAL_STEPS, head_count + loop_count <=
+ * count, and at least one step is a shape. Carves apply on top of the
+ * world. */
 MF_API mf_result mf_set_fractal(mf_context* ctx, const mf_fractal_params* params, const mf_fold* steps,
                                 uint32_t count);
 /* The pointers are valid until the next mf_set_fractal. */

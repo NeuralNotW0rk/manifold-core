@@ -78,6 +78,11 @@ func _process(_delta: float) -> bool:
 		_sphere.set("radius", -1.0) # rejected with a warning
 	elif _frame == 3:
 		_check(is_equal_approx(_depth(), 2800.0), "rejected edit left the world alone")
+		_sphere.set("radius", 2.0) # undo the rejected edit...
+		_world.fractal.combine = 1 # ...and add the 200 m sphere to the planet, which buries it
+	elif _frame == 4:
+		var depth := _depth()
+		_check(depth > 300.0 and depth < 600.0, "combine reached the world: ground at depth %.1f" % depth)
 		_world.world = 0
 		_check(_world.world == 0 and _world.fractal != null and _world.fractal.loop.size() > 0, "world picks a preset")
 		_world.world = -1

@@ -1270,6 +1270,74 @@ void testFractals(mf_context* ctx)
     EXPECT(fractalSource(ctx).find("return 1.0e20f;") != std::string::npos);
 }
 
+// Fractals combined with the planet: a 100 m sphere fractal centred on the
+// ground. Without a blend each op is exactly the min or max of the two
+// worlds' distances; with one, joins round off and stay conservative.
+void testCombine(mf_context* ctx)
+{
+    Vec3 ground;
+    EXPECT(surfacePoint(ctx, {0.0f, 1.0f, 0.0f}, ground));
+    mf_context* planetOnly = nullptr;
+    mf_context* fractalOnly = nullptr;
+    EXPECT(mf_clone(ctx, &planetOnly) == MF_OK && mf_clone(ctx, &fractalOnly) == MF_OK);
+    if (!planetOnly || !fractalOnly)
+        return;
+    const mf_fold sphere = makeFold(MF_SHAPE_SPHERE, {}, 1.0f);
+    mf_fractal_params params = {{ground.x, ground.y, ground.z}, 100.0f, 0.0f, 1.0f, 0, 0, 0, MF_COMBINE_REPLACE, 0.0f};
+    EXPECT(mf_set_fractal(fractalOnly, &params, &sphere, 1) == MF_OK);
+
+    Rng rng;
+    for (uint32_t op : {MF_COMBINE_UNION, MF_COMBINE_SUBTRACT, MF_COMBINE_INTERSECT}) {
+        params.combine = op;
+        params.blend = 0.0f;
+        EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_OK);
+        int wrong = 0;
+        for (int i = 0; i < 500; ++i) {
+            const Vec3 p = ground + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 150.0f;
+            const float a = sde(planetOnly, p), b = sde(fractalOnly, p);
+            const float expected = op == MF_COMBINE_UNION      ? std::min(a, b)
+                                 : op == MF_COMBINE_SUBTRACT ? std::max(a, -b)
+                                                             : std::max(a, b);
+            wrong += sde(ctx, p) != expected;
+        }
+        EXPECT(wrong == 0);
+
+        // Rounded joins: a union never adds air, and is exact away from the join.
+        params.blend = 20.0f;
+        EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_OK);
+        int added = 0, inexact = 0;
+        for (int i = 0; i < 500 && op == MF_COMBINE_UNION; ++i) {
+            const Vec3 p = ground + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 150.0f;
+            const float a = sde(planetOnly, p), b = sde(fractalOnly, p), d = sde(ctx, p);
+            added += d > std::min(a, b);
+            inexact += std::fabs(a - b) >= 20.0f && d != std::min(a, b);
+        }
+        EXPECT(added == 0 && inexact == 0);
+        EXPECT(conservativeViolations(ctx, ground, 150.0f, 300, rng) == 0);
+        EXPECT(batchMismatches(ctx, ground, 150.0f, 300, rng) == 0);
+
+        // The join meshes.
+        const mf_mesh_params mp = {{ground.x - 8.0f, ground.y + 92.0f, ground.z - 8.0f}, 0.5f, {32, 32, 32}};
+        if (op != MF_COMBINE_INTERSECT) // the sphere's top pokes out of the ground only when added
+            EXPECT((meshVertexCount(ctx, mp) > 0) == (op == MF_COMBINE_UNION));
+    }
+
+    // Bad ops and blends are rejected and leave the world alone.
+    const float before = sde(ctx, ground);
+    params.combine = MF_COMBINE_INTERSECT + 1;
+    EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_ERROR_INVALID_ARGUMENT);
+    params.combine = MF_COMBINE_UNION;
+    params.blend = -1.0f;
+    EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_ERROR_INVALID_ARGUMENT);
+    params.blend = NAN;
+    EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(sde(ctx, ground) == before);
+
+    EXPECT(mf_set_fractal(ctx, nullptr, nullptr, 0) == MF_OK);
+    mf_destroy(planetOnly);
+    mf_destroy(fractalOnly);
+}
+
 // For CTest: writes mf_fractal_source's output for the planet and every
 // preset to dir/<world>/fractal_generated.h, where <world> is "planet" or the
 // preset id.
@@ -1362,6 +1430,7 @@ int main(int argc, char** argv)
     testCloneAndThreads(ctx);
     testParams(ctx);
     testFractals(ctx);
+    testCombine(ctx);
     mf_destroy(ctx);
 
     if (failures == 0)

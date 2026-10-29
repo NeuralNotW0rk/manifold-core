@@ -548,6 +548,8 @@ void Renderer::drawFrame(const FrameConstants& constants, const mf_carve_grid& c
     frameConstants.fractalScale = fp.scale;
     frameConstants.fractalBoundRadius = fp.bound_radius;
     frameConstants.fractalStepScale = fp.step_scale;
+    frameConstants.fractalCombine = fp.combine;
+    frameConstants.fractalBlend = fp.blend;
 
     uint32_t imageIndex = 0;
     const VkResult acquired = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, f.imageAcquired,

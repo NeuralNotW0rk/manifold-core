@@ -245,6 +245,12 @@ godot::Ref<ManifoldFractal> ManifoldFractal::from_preset(int preset, float radiu
     return fractal;
 }
 
+void ManifoldFractal::set_center(const Vector3& center)
+{
+    center_ = center;
+    emit_changed();
+}
+
 void ManifoldFractal::set_scale(float scale)
 {
     scale_ = scale;
@@ -266,6 +272,18 @@ void ManifoldFractal::set_step_scale(float step_scale)
 void ManifoldFractal::set_iterations(int iterations)
 {
     iterations_ = std::clamp(iterations, 0, static_cast<int>(MF_MAX_FRACTAL_ITERATIONS));
+    emit_changed();
+}
+
+void ManifoldFractal::set_combine(int combine)
+{
+    combine_ = std::clamp(combine, static_cast<int>(MF_COMBINE_REPLACE), static_cast<int>(MF_COMBINE_INTERSECT));
+    emit_changed();
+}
+
+void ManifoldFractal::set_blend(float blend)
+{
+    blend_ = blend;
     emit_changed();
 }
 
@@ -307,8 +325,10 @@ void ManifoldFractal::rewatch()
         }
 }
 
-void ManifoldFractal::to_manifold(const float center[3], mf_fractal_params& params, std::vector<mf_fold>& steps) const
+void ManifoldFractal::to_manifold(const float planet_center[3], mf_fractal_params& params,
+                                  std::vector<mf_fold>& steps) const
 {
+    const float center[3] = {planet_center[0] + center_.x, planet_center[1] + center_.y, planet_center[2] + center_.z};
     const auto append = [&](const godot::TypedArray<ManifoldFold>& list) {
         uint32_t added = 0;
         for (int64_t i = 0; i < list.size(); ++i) {
@@ -322,7 +342,7 @@ void ManifoldFractal::to_manifold(const float center[3], mf_fractal_params& para
     };
     steps.clear();
     params = {{center[0], center[1], center[2]}, scale_, bound_radius_, step_scale_,
-              static_cast<uint32_t>(iterations_), 0, 0};
+              static_cast<uint32_t>(iterations_), 0, 0, static_cast<uint32_t>(combine_), blend_};
     params.head_count = append(head_);
     params.loop_count = append(loop_);
     append(tail_);
@@ -335,6 +355,8 @@ void ManifoldFractal::_bind_methods()
 
     ClassDB::bind_static_method("ManifoldFractal", D_METHOD("from_preset", "preset", "radius"),
                                 &ManifoldFractal::from_preset);
+    ClassDB::bind_method(D_METHOD("set_center", "center"), &ManifoldFractal::set_center);
+    ClassDB::bind_method(D_METHOD("get_center"), &ManifoldFractal::get_center);
     ClassDB::bind_method(D_METHOD("set_scale", "scale"), &ManifoldFractal::set_scale);
     ClassDB::bind_method(D_METHOD("get_scale"), &ManifoldFractal::get_scale);
     ClassDB::bind_method(D_METHOD("set_bound_radius", "radius"), &ManifoldFractal::set_bound_radius);
@@ -343,6 +365,10 @@ void ManifoldFractal::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_step_scale"), &ManifoldFractal::get_step_scale);
     ClassDB::bind_method(D_METHOD("set_iterations", "iterations"), &ManifoldFractal::set_iterations);
     ClassDB::bind_method(D_METHOD("get_iterations"), &ManifoldFractal::get_iterations);
+    ClassDB::bind_method(D_METHOD("set_combine", "combine"), &ManifoldFractal::set_combine);
+    ClassDB::bind_method(D_METHOD("get_combine"), &ManifoldFractal::get_combine);
+    ClassDB::bind_method(D_METHOD("set_blend", "blend"), &ManifoldFractal::set_blend);
+    ClassDB::bind_method(D_METHOD("get_blend"), &ManifoldFractal::get_blend);
     ClassDB::bind_method(D_METHOD("set_head", "folds"), &ManifoldFractal::set_head);
     ClassDB::bind_method(D_METHOD("get_head"), &ManifoldFractal::get_head);
     ClassDB::bind_method(D_METHOD("set_loop", "folds"), &ManifoldFractal::set_loop);
@@ -351,6 +377,8 @@ void ManifoldFractal::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_tail"), &ManifoldFractal::get_tail);
     ClassDB::bind_method(D_METHOD("_on_fold_changed"), &ManifoldFractal::on_fold_changed);
 
+    ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "center", godot::PROPERTY_HINT_NONE, "suffix:m"), "set_center",
+                 "get_center");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "scale", godot::PROPERTY_HINT_RANGE, "0.001,1000,0.001,or_greater,suffix:m"),
                  "set_scale", "get_scale");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bound_radius", godot::PROPERTY_HINT_RANGE,
@@ -360,6 +388,12 @@ void ManifoldFractal::_bind_methods()
                  "set_step_scale", "get_step_scale");
     ADD_PROPERTY(PropertyInfo(Variant::INT, "iterations", godot::PROPERTY_HINT_RANGE, "0,256,1"), "set_iterations",
                  "get_iterations");
+    // Values mirror mf_combine_op.
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "combine", godot::PROPERTY_HINT_ENUM,
+                              "Replace the planet:0,Add to the planet:1,Cut from the planet:2,Intersect the planet:3"),
+                 "set_combine", "get_combine");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "blend", godot::PROPERTY_HINT_RANGE, "0,100,0.1,or_greater,suffix:m"),
+                 "set_blend", "get_blend");
     ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "head", godot::PROPERTY_HINT_ARRAY_TYPE, "ManifoldFold"), "set_head",
                  "get_head");
     ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "loop", godot::PROPERTY_HINT_ARRAY_TYPE, "ManifoldFold"), "set_loop",

@@ -154,6 +154,8 @@ void ManifoldWorld::update_raymarch_material()
     m.set_shader_parameter("fractal_bound_radius", fp.bound_radius);
     m.set_shader_parameter("fractal_step_scale", fractal.step_count ? fp.step_scale : 1.0f);
     m.set_shader_parameter("fractal_step_count", static_cast<int64_t>(fractal.step_count));
+    m.set_shader_parameter("fractal_combine", static_cast<int64_t>(fp.combine));
+    m.set_shader_parameter("fractal_blend", fp.blend);
 }
 
 void ManifoldWorld::specialise_raymarch_shader()
@@ -271,7 +273,21 @@ float ManifoldWorld::outer_radius() const
         mf_get_fractal(context_, &fractal);
         mf_get_planet_params(context_, &planet);
     }
-    return fractal.step_count ? fractal.params.bound_radius : planet.radius + planet.amplitude;
+    const float ground = planet.radius + planet.amplitude;
+    if (!fractal.step_count)
+        return ground;
+    // How far from the planet's centre the fractal's bound reaches. An
+    // unbounded fractal reaches anywhere; settle for the planet's ground.
+    const Vector3 offset(fractal.params.center[0] - planet.center[0], fractal.params.center[1] - planet.center[1],
+                         fractal.params.center[2] - planet.center[2]);
+    const float bound =
+        fractal.params.bound_radius > 0.0f ? offset.length() + fractal.params.bound_radius : ground;
+    switch (fractal.params.combine) {
+    case MF_COMBINE_UNION: return std::max(ground, bound) + fractal.params.blend;
+    case MF_COMBINE_SUBTRACT: return ground;
+    case MF_COMBINE_INTERSECT: return std::min(ground, bound);
+    default: return bound;
+    }
 }
 
 void ManifoldWorld::_physics_process(double)

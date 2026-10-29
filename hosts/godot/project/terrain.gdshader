@@ -64,12 +64,14 @@ SdeCarve sdeLoadCarve(SdeCarveGrid grid, uint index)
 
 #include "res://shared/sde_carve_grid.gdshaderinc"
 
-// The fractal (mf_get_fractal); fractal_step_count 0 draws the planet.
+// The fractal (mf_get_fractal); fractal_step_count 0 draws the planet alone.
 uniform vec3 fractal_center;
 uniform float fractal_scale = 1.0;
 uniform float fractal_bound_radius;
 uniform float fractal_step_scale = 1.0;
 uniform int fractal_step_count;
+uniform int fractal_combine;
+uniform float fractal_blend;
 
 struct SdeFractal
 {
@@ -78,6 +80,8 @@ struct SdeFractal
     float boundRadius;
     float stepScale;
     uint stepCount;
+    uint combine;
+    float blend;
 };
 
 #include "res://shared/sde_fractal.gdshaderinc"
@@ -100,7 +104,7 @@ float map(vec3 p)
     SdeCarveGrid grid = SdeCarveGrid(uint(carve_cell_mask), uint(carve_global_count), uint(carve_listed_count),
                                      carve_add_min, carve_add_max);
     SdeFractal fractal = SdeFractal(fractal_center, fractal_scale, fractal_bound_radius, fractal_step_scale,
-                                    uint(fractal_step_count));
+                                    uint(fractal_step_count), uint(fractal_combine), fractal_blend);
     return sdeApplyCarveGrid(sdeWorld(planet, fractal, p), p, grid);
 }
 

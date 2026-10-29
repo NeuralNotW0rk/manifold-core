@@ -102,6 +102,14 @@ its folds in the inspector; the shader is rebuilt with the steps baked in on
 every edit, and a running game remeshes too. Edits Manifold rejects, such as
 a zero scale, leave the world as it was and print a warning.
 
+A fractal can also join the planet instead of replacing it: set the
+fractal's `combine` to add it to the planet, cut it out of the planet, or
+keep only where both are (`mf_fractal_params.combine`), and its `center` to
+place it, for example a 400 m Mandelbox half buried in the ground. `blend`
+rounds the joins, but fractals' distance estimates run small, so with most
+fractals it also raises or lowers the ground by up to blend / 4 all around
+them (see `mf_combine_op`); leave it at 0 for those.
+
 The mesher can prove air empty inside fractals but rarely rock solid: a
 fractal's distance estimate inside rock is far too small. ManifoldWorld's
 `interior_spacing` (`mf_mesh_params.interior_spacing`, or `-- --interior-spacing N`)
@@ -154,5 +162,7 @@ for an engine-agnostic core, with an engine spike added before ML.
 5. Fractals: folds composed as data after PySpace (`mf_set_fractal`, `sde_fractal.h`),
    with its demo scenes as presets ✓; shaders specialised per fractal
    (`mf_fractal_source`) in the native and Godot hosts ✓; CPU evaluation in batches ✓;
-   fractals authored as Godot resources and edited live ✓; then hybrids with the planet
+   fractals authored as Godot resources and edited live ✓; combined with the planet
+   (replace, union, subtract, intersect, rounded joins) ✓; then regions that morph
+   between planet and fractal
 6. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

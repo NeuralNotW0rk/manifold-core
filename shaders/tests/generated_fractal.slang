@@ -14,6 +14,8 @@ struct SdeFractal
     float boundRadius;
     float stepScale;
     uint stepCount;
+    uint combine;
+    float blend;
 };
 
 #include "fractal_generated.h"

@@ -54,6 +54,9 @@ public:
     // An editable copy of an mf_fractal_preset_id sized to `radius` metres.
     static godot::Ref<ManifoldFractal> from_preset(int preset, float radius);
 
+    // Where the fractal's origin sits, relative to the planet's centre.
+    void set_center(const godot::Vector3& center);
+    godot::Vector3 get_center() const { return center_; }
     void set_scale(float scale);
     float get_scale() const { return scale_; }
     void set_bound_radius(float radius);
@@ -62,6 +65,11 @@ public:
     float get_step_scale() const { return step_scale_; }
     void set_iterations(int iterations);
     int get_iterations() const { return iterations_; }
+    // How the fractal and the planet make the world: an mf_combine_op.
+    void set_combine(int combine);
+    int get_combine() const { return combine_; }
+    void set_blend(float blend);
+    float get_blend() const { return blend_; }
     void set_head(const godot::TypedArray<ManifoldFold>& folds);
     godot::TypedArray<ManifoldFold> get_head() const { return head_; }
     void set_loop(const godot::TypedArray<ManifoldFold>& folds);
@@ -69,8 +77,9 @@ public:
     void set_tail(const godot::TypedArray<ManifoldFold>& folds);
     godot::TypedArray<ManifoldFold> get_tail() const { return tail_; }
 
-    // For mf_set_fractal, centred on `center`. Empty slots are skipped.
-    void to_manifold(const float center[3], mf_fractal_params& params, std::vector<mf_fold>& steps) const;
+    // For mf_set_fractal, on a planet centred at `planet_center`. Empty slots
+    // are skipped.
+    void to_manifold(const float planet_center[3], mf_fractal_params& params, std::vector<mf_fold>& steps) const;
 
 protected:
     static void _bind_methods();
@@ -80,10 +89,13 @@ private:
     void on_fold_changed() { emit_changed(); }
 
     std::vector<godot::Ref<ManifoldFold>> watched_;
+    godot::Vector3 center_;
     float scale_ = 1.0f;
     float bound_radius_ = 0.0f;
     float step_scale_ = 1.0f;
     int iterations_ = 8;
+    int combine_ = MF_COMBINE_REPLACE;
+    float blend_ = 0.0f;
     godot::TypedArray<ManifoldFold> head_;
     godot::TypedArray<ManifoldFold> loop_;
     godot::TypedArray<ManifoldFold> tail_;

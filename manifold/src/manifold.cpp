@@ -55,7 +55,9 @@ struct Fractal {
                 params.iterations,
                 params.head_count,
                 params.loop_count,
-                static_cast<uint32_t>(steps.size())};
+                static_cast<uint32_t>(steps.size()),
+                params.combine,
+                params.blend};
     }
 };
 
@@ -303,7 +305,8 @@ bool isValid(const mf_fractal_params& p, uint32_t count)
 {
     return isFinite3(p.center) && p.scale > 0.0f && isFinite(p.scale) && p.bound_radius >= 0.0f
         && isFinite(p.bound_radius) && p.step_scale > 0.0f && p.step_scale <= 1.0f
-        && p.iterations <= MF_MAX_FRACTAL_ITERATIONS && p.head_count <= count && p.loop_count <= count - p.head_count;
+        && p.iterations <= MF_MAX_FRACTAL_ITERATIONS && p.head_count <= count && p.loop_count <= count - p.head_count
+        && p.combine <= MF_COMBINE_INTERSECT && p.blend >= 0.0f && isFinite(p.blend);
 }
 
 // A float literal in the shared shader subset that reads back as exactly v.
@@ -505,6 +508,9 @@ void evalSdeBatch(const mf_context& ctx, const float3* p, size_t count, float* o
     }
     if (n > 0)
         flush();
+    if (fractal.combine != kSdeCombineReplace)
+        for (size_t i = 0; i < count; ++i)
+            out[i] = sdeCombine(fractal.combine, sdePlanet(ctx.planet, p[i]), out[i], fractal.blend);
     for (size_t i = 0; i < count; ++i)
         out[i] = sdeApplyCarveGrid(out[i], p[i], grid);
 }
@@ -1212,7 +1218,8 @@ mf_result mf_fractal_preset(uint32_t preset_id, const float center[3], float rad
         return MF_ERROR_INVALID_ARGUMENT;
     const Preset p = preset(preset_id);
     const uint32_t loop = static_cast<uint32_t>(p.loop.size());
-    *out_params = {{center[0], center[1], center[2]}, radius / p.extent, radius, 1.0f, p.iterations, 0, loop};
+    *out_params = {{center[0], center[1], center[2]}, radius / p.extent, radius, 1.0f, p.iterations, 0, loop,
+                   MF_COMBINE_REPLACE, 0.0f};
     *out_count = loop + 1;
     for (uint32_t i = 0; i < std::min(capacity, *out_count); ++i)
         out_steps[i] = i < loop ? p.loop[i] : p.shape;

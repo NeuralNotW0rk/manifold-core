@@ -64,6 +64,8 @@ struct SdeFractal {
     uint headCount;
     uint loopCount;
     uint stepCount;
+    uint combine;
+    float blend;
 };
 inline SdeFractalStep sdeLoadFractalStep(const SdeFractal& fractal, uint index) { return fractal.steps[index]; }
 
