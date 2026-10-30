@@ -7,13 +7,16 @@
 #include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/classes/collision_shape3d.hpp>
 #include <godot_cpp/classes/concave_polygon_shape3d.hpp>
+#include <godot_cpp/classes/image_texture3d.hpp>
 #include <godot_cpp/classes/material.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/static_body3d.hpp>
 
+#include <atomic>
 #include <memory>
+#include <vector>
 
 namespace manifold_godot {
 
@@ -137,6 +140,26 @@ private:
     void run_pending_job(); // WorkerThreadPool entry point
     void collect_finished_job(bool wait);
 
+    // Regions looked up ahead of time on a grid around the viewer
+    // (mf_bake_regions), so the raymarcher's steps mostly skip searching for
+    // their region. Baked on the WorkerThreadPool against a clone, one z
+    // slice per task, and handed to the shader as a 3D texture.
+    struct BakeJob {
+        mf_context* context = nullptr; // a clone, owned by the job
+        float origin[3]{};
+        float voxel = 0.0f;
+        uint32_t dims[3]{};
+        uint64_t generation = 0;
+        std::vector<float> texels;
+        std::atomic<bool> ok{true};
+        ~BakeJob() { mf_destroy(context); }
+    };
+    void update_bake(const godot::Vector3& position);
+    void run_bake_slice(uint32_t z); // WorkerThreadPool entry point
+    void collect_finished_bake(bool wait);
+    void drop_bake(); // the world changed: stop drawing with the old bake
+    void apply_bake();
+
     void apply_fractal(bool clear_carves);
     void on_fractal_changed(); // coalesces edits into one apply per frame
     void apply_pending_fractal();
@@ -172,6 +195,13 @@ private:
     bool dirty_ = true;
     std::unique_ptr<MeshJob> job_;
     int64_t task_id_ = -1;
+    std::unique_ptr<BakeJob> bake_job_;
+    int64_t bake_task_id_ = -1;
+    uint64_t bake_generation_ = 0; // bumped whenever the regions change
+    godot::Ref<godot::ImageTexture3D> bake_texture_; // null while there's no bake for this world
+    float bake_origin_[3]{};
+    float bake_voxel_ = 0.0f;
+    godot::Vector3 bake_center_;
     float last_mesh_ms_ = 0.0f;
     float last_install_ms_ = 0.0f;
 };

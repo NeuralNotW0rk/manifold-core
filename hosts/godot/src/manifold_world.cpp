@@ -32,6 +32,11 @@ constexpr int kGodotWinding[3] = {0, 2, 1};
 // player between remeshes (Surface Nets is deterministic for a fixed grid).
 constexpr float kSnapCells = 8.0f;
 
+// Regions are baked on a grid this many voxels a side, each voxel this
+// fraction of a region across: 64 voxels of 1.5 km / 32 cover 3 km.
+constexpr uint32_t kBakeVoxels = 64;
+constexpr float kBakeVoxelsPerRegion = 32.0f;
+
 // Packs `texels` texels of `channels` floats into a float texture, row by row.
 // terrain.gdshader reads them back with texelFetch; widths are passed alongside.
 godot::Ref<godot::ImageTexture> float_texture(const float* data, uint32_t texels, int channels, int& width)
@@ -74,6 +79,7 @@ ManifoldWorld::ManifoldWorld()
 ManifoldWorld::~ManifoldWorld()
 {
     collect_finished_job(true); // a worker may still be meshing a clone
+    collect_finished_bake(true);
     mf_destroy(context_);
 }
 
@@ -189,6 +195,7 @@ void ManifoldWorld::update_raymarch_material()
     m.set_shader_parameter("fractal_region_anchor", static_cast<int64_t>(rp.anchor));
     m.set_shader_parameter("fractal_region_rotation", rp.rotation);
     m.set_shader_parameter("fractal_region_scale_range", rp.scale_range);
+    apply_bake();
 }
 
 void ManifoldWorld::specialise_raymarch_shader()
@@ -281,6 +288,7 @@ void ManifoldWorld::apply_fractal(bool clear_carves)
         mf_carve_clear(context_);
         has_mesh_ = false;
     }
+    drop_bake();
     dirty_ = true;
     if (is_node_ready()) {
         specialise_raymarch_shader();
@@ -335,8 +343,10 @@ void ManifoldWorld::_physics_process(double)
 {
     if (godot::Engine::get_singleton()->is_editor_hint())
         return;
-    if (auto* viewer = Object::cast_to<godot::Node3D>(get_node_or_null(viewer_path_)))
+    if (auto* viewer = Object::cast_to<godot::Node3D>(get_node_or_null(viewer_path_))) {
         update_region(viewer->get_global_position());
+        update_bake(viewer->get_global_position());
+    }
 }
 
 int ManifoldWorld::get_api_version() const
@@ -447,6 +457,108 @@ void ManifoldWorld::collect_finished_job(bool wait)
     if (mesh_instance_ && job_)
         install_job(*job_);
     job_.reset();
+}
+
+// Starts a bake around position when regions are on and the viewer has gone
+// a quarter of the grid from the last one's centre (or the world changed).
+void ManifoldWorld::update_bake(const Vector3& position)
+{
+    collect_finished_bake(false);
+    if (!context_ || draw_material_.is_null() || bake_task_id_ >= 0)
+        return;
+    mf_fractal_view fractal{};
+    mf_get_fractal(context_, &fractal);
+    if (!fractal.step_count || !fractal.params.regions.enabled)
+        return;
+    const float voxel = fractal.params.regions.size / kBakeVoxelsPerRegion;
+    const float extent = voxel * float(kBakeVoxels);
+    const Vector3 local = to_local(position);
+    if (bake_texture_.is_valid() && local.distance_to(bake_center_) <= 0.25f * extent)
+        return;
+    auto job = std::make_unique<BakeJob>();
+    if (mf_clone(context_, &job->context) != MF_OK) {
+        godot::UtilityFunctions::push_error("ManifoldWorld: mf_clone failed");
+        return;
+    }
+    for (int a = 0; a < 3; ++a) {
+        job->origin[a] = std::floor((local[a] - 0.5f * extent) / voxel) * voxel;
+        job->dims[a] = kBakeVoxels;
+    }
+    job->voxel = voxel;
+    job->generation = bake_generation_;
+    job->texels.resize(size_t(kBakeVoxels) * kBakeVoxels * kBakeVoxels * 4);
+    bake_center_ = local;
+    bake_job_ = std::move(job);
+    bake_task_id_ = godot::WorkerThreadPool::get_singleton()->add_group_task(
+        callable_mp(this, &ManifoldWorld::run_bake_slice), int(kBakeVoxels), -1, false, "Manifold region bake");
+}
+
+void ManifoldWorld::run_bake_slice(uint32_t z)
+{
+    BakeJob& job = *bake_job_;
+    float* out = job.texels.data() + size_t(z) * job.dims[0] * job.dims[1] * 4;
+    if (mf_bake_regions(job.context, job.origin, job.voxel, job.dims, z, z + 1, out) != MF_OK)
+        job.ok = false;
+}
+
+// Hands a finished bake to the shader, unless the world changed meanwhile.
+void ManifoldWorld::collect_finished_bake(bool wait)
+{
+    if (bake_task_id_ < 0)
+        return;
+    auto* pool = godot::WorkerThreadPool::get_singleton();
+    if (!wait && !pool->is_group_task_completed(bake_task_id_))
+        return;
+    pool->wait_for_group_task_completion(bake_task_id_);
+    bake_task_id_ = -1;
+    const std::unique_ptr<BakeJob> job = std::move(bake_job_);
+    if (!job->ok) {
+        godot::UtilityFunctions::push_error("ManifoldWorld: mf_bake_regions failed");
+        return;
+    }
+    if (job->generation != bake_generation_ || draw_material_.is_null())
+        return;
+    const int w = int(job->dims[0]);
+    const int h = int(job->dims[1]);
+    const size_t slice = size_t(w) * h * 4;
+    godot::TypedArray<godot::Image> slices;
+    for (uint32_t z = 0; z < job->dims[2]; ++z) {
+        godot::PackedByteArray bytes;
+        bytes.resize(int64_t(slice * sizeof(float)));
+        std::memcpy(bytes.ptrw(), job->texels.data() + z * slice, slice * sizeof(float));
+        slices.push_back(godot::Image::create_from_data(w, h, false, godot::Image::FORMAT_RGBAF, bytes));
+    }
+    godot::Ref<godot::ImageTexture3D> texture;
+    texture.instantiate();
+    if (texture->create(godot::Image::FORMAT_RGBAF, w, h, int(job->dims[2]), false, slices) != godot::OK) {
+        godot::UtilityFunctions::push_error("ManifoldWorld: couldn't make the region bake texture");
+        return;
+    }
+    bake_texture_ = texture;
+    std::memcpy(bake_origin_, job->origin, sizeof(bake_origin_));
+    bake_voxel_ = job->voxel;
+    apply_bake();
+}
+
+void ManifoldWorld::drop_bake()
+{
+    ++bake_generation_;
+    bake_texture_.unref();
+    apply_bake();
+}
+
+void ManifoldWorld::apply_bake()
+{
+    if (draw_material_.is_null())
+        return;
+    auto& m = *draw_material_.ptr();
+    m.set_shader_parameter("region_bake_on", bake_texture_.is_valid());
+    if (bake_texture_.is_null())
+        return;
+    m.set_shader_parameter("region_bake", bake_texture_);
+    m.set_shader_parameter("region_bake_origin", Vector3(bake_origin_[0], bake_origin_[1], bake_origin_[2]));
+    m.set_shader_parameter("region_bake_voxel", bake_voxel_);
+    m.set_shader_parameter("region_bake_voxels", int64_t(kBakeVoxels));
 }
 
 // Hands a finished mesh to the renderer and to physics. Main thread only.

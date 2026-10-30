@@ -1629,6 +1629,63 @@ void testRegions(mf_context* ctx)
     }
     EXPECT(sharpPlanet > 20 && sharpPlateau > 20 && between < 10);
 
+    // Baked regions: the same however the slices are split, whole grid
+    // cubes, and within each voxel's reach its region alone decides the
+    // world: wherever the region's own distance is within the reach left
+    // (as sdeWorldWalk uses it), the world's is exactly that.
+    for (const mf_fractal_params* config : {&params, &sharp}) {
+        EXPECT(mf_set_fractal(ctx, config, &sphere, 1) == MF_OK);
+        const Vec3 corner = center + Vec3{-1500.0f, planet.radius - 1500.0f, -1500.0f};
+        const float origin[3] = {corner.x, corner.y, corner.z};
+        const float voxel = 250.0f;
+        const uint32_t dims[3] = {12, 12, 12};
+        std::vector<float> whole(12 * 12 * 12 * 4), split(whole.size());
+        EXPECT(mf_bake_regions(ctx, origin, voxel, dims, 0, 12, whole.data()) == MF_OK);
+        EXPECT(mf_bake_regions(ctx, origin, voxel, dims, 0, 5, split.data()) == MF_OK);
+        EXPECT(mf_bake_regions(ctx, origin, voxel, dims, 5, 12, split.data() + 12 * 12 * 5 * 4) == MF_OK);
+        EXPECT(std::memcmp(whole.data(), split.data(), whole.size() * sizeof(float)) == 0);
+        int reached = 0, odd = 0, wrong = 0, checked = 0;
+        for (uint32_t i = 0; i < 12 * 12 * 12; ++i) {
+            const float* texel = &whole[4 * i];
+            odd += texel[0] != std::floor(texel[0]) || texel[1] != std::floor(texel[1])
+                || texel[2] != std::floor(texel[2]) || !(texel[3] == -1.0f || texel[3] > 0.0f);
+            if (texel[3] <= 0.0f)
+                continue;
+            ++reached;
+            const Vec3 c =
+                corner + Vec3{float(i % 12) + 0.5f, float(i / 12 % 12) + 0.5f, float(i / 144) + 0.5f} * voxel;
+            // The region, from the centre: the world whose distance it takes.
+            const float dc = sde(ctx, c);
+            const mf_context* own = nullptr;
+            if (std::fabs(sde(planetOnly, c)) <= texel[3] && dc == sde(planetOnly, c))
+                own = planetOnly;
+            else if (std::fabs(sde(fractalOnly, c)) <= texel[3] && dc == sde(fractalOnly, c))
+                own = fractalOnly;
+            if (!own)
+                continue;
+            for (int j = 0; j < 8; ++j) {
+                const Vec3 offset = rng.direction() * (texel[3] * rng.next());
+                const Vec3 q = c + offset;
+                const float left = texel[3] - std::sqrt(dot(offset, offset));
+                const float expected = sde(own, q);
+                if (std::fabs(expected) > left)
+                    continue;
+                ++checked;
+                wrong += sde(ctx, q) != expected;
+            }
+        }
+        EXPECT(odd == 0 && wrong == 0);
+        EXPECT(reached > 12 * 12 * 12 / 2 && checked > 200);
+    }
+    {
+        const float origin[3] = {0.0f, 0.0f, 0.0f};
+        const uint32_t dims[3] = {2, 2, 2};
+        float out[32];
+        EXPECT(mf_bake_regions(planetOnly, origin, 10.0f, dims, 0, 2, out) == MF_ERROR_INVALID_ARGUMENT);
+        EXPECT(mf_bake_regions(ctx, origin, 10.0f, dims, 0, 3, out) == MF_ERROR_INVALID_ARGUMENT);
+        EXPECT(mf_bake_regions(ctx, origin, 0.0f, dims, 0, 2, out) == MF_ERROR_INVALID_ARGUMENT);
+    }
+
     // Turned copies differ from the unturned box, and from region to region.
     mf_context* unturned = nullptr;
     EXPECT(mf_clone(ctx, &unturned) == MF_OK);

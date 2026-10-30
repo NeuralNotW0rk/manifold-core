@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 9u
+#define MF_API_VERSION 10u
 
 typedef struct mf_context mf_context;
 
@@ -364,6 +364,18 @@ MF_API void mf_mesh_destroy(mf_mesh* mesh);
  * Starting inside solid ground counts as a hit at distance 0. */
 MF_API uint32_t mf_raycast(const mf_context* ctx, const float origin[3], const float dir[3],
                            float max_distance, float* out_distance);
+
+/* Regions looked up ahead of time, on a grid, so a raymarcher can mostly skip
+ * searching for each point's region (see sdeWorldWalk in sde_world.h). For
+ * the voxel centres origin + (i + 0.5) * voxel, i running over dims (x
+ * fastest) with i.z in [z_begin, z_end), writes 4 floats each to out: the
+ * grid cube of the centre's region (whole numbers), then how many metres
+ * from the centre that region alone decides the world, or -1 if a band (or
+ * with sharp borders, a wall) is right there. The values depend only on the
+ * planet's centre and the fractal's region params. Fails with
+ * MF_ERROR_INVALID_ARGUMENT unless the fractal has regions. */
+MF_API mf_result mf_bake_regions(const mf_context* ctx, const float origin[3], float voxel,
+                                 const uint32_t dims[3], uint32_t z_begin, uint32_t z_end, float* out);
 
 /* Batch form of mf_sde_eval, with identical results: positions_xyz holds count
  * packed xyz triples. Several times faster per point on fractals. */

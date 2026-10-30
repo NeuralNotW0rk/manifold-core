@@ -689,6 +689,25 @@ SDE_FN SdeWorldWalk sdeWorldWalkStart()
     return w;
 }
 
+// A walk remembering p's region (hash and site), found by query r: it
+// decides the world alone within reach of p, or with a band (or with sharp
+// borders, a wall) right at p, nothing is remembered. Moving x metres moves
+// the point at most stretch * x after the warp, and its border by no more,
+// so for (apart - halfBand) / stretch metres every other region stays out of
+// weight.
+SDE_FN SdeWorldWalk sdeRegionWalkAt(SdeFractal fractal, SdeRegionQuery r, float3 p, uint hash, float3 site)
+{
+    SdeWorldWalk w = sdeWorldWalkStart();
+    float halfBand = sdeRegionHalfBand(fractal);
+    if (r.apart > halfBand) {
+        w.center = p;
+        w.reach = (r.apart - halfBand) / sdeRegionStretch(fractal);
+        w.hash = hash;
+        w.site = site;
+    }
+    return w;
+}
+
 // sdeWorld with regions, from a point's own region and the members near it.
 // The own region is summed first, then the members in search order. Also
 // remembers the region when no band is near (see sdeWorldWalk).
@@ -712,16 +731,7 @@ SDE_FN SdeWorldWalk sdeRegionsWalk(SdePlanet planet, SdeFractal fractal, float3 
         copy = sdeFractalIn(fractal, frame, p, detail);
     float own = sdeRegionDistance(fractal, frame, a, copy);
     SdeRegionSum s = sdeRegionSumAdd(sdeRegionSumStart(), 0.0f, halfBand, own);
-    SdeWorldWalk w = sdeWorldWalkStart();
-    if (r.apart > halfBand) {
-        // Moving x metres moves the point at most stretch * x after the
-        // warp, and its border by no more, so for (apart - halfBand) /
-        // stretch metres every other region stays out of weight.
-        w.center = p;
-        w.reach = (r.apart - halfBand) / sdeRegionStretch(fractal);
-        w.hash = ownHash;
-        w.site = ownSite;
-    }
+    SdeWorldWalk w = sdeRegionWalkAt(fractal, r, p, ownHash, ownSite);
     if (fractal.regionTransition <= 0.0f) {
         w.distance = sdeRegionsSharp(planet, fractal, r, frame, p, detail, own);
         return w;

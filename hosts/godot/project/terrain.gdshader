@@ -179,6 +179,14 @@ uniform float fractal_region_warp_size = 1.0;
 uniform int fractal_region_anchor;
 uniform float fractal_region_rotation;
 uniform float fractal_region_scale_range;
+// Regions looked up ahead of time around the viewer (mf_bake_regions; see
+// ManifoldWorld): per voxel, the grid cube of the region at its centre and
+// how far from the centre that region alone decides the world.
+uniform bool region_bake_on = false;
+uniform highp sampler3D region_bake : filter_nearest;
+uniform vec3 region_bake_origin;
+uniform float region_bake_voxel = 1.0;
+uniform int region_bake_voxels = 1;
 
 struct SdeFractal
 {
@@ -242,9 +250,41 @@ SdeCarveGrid carve_grid()
                         carve_add_max);
 }
 
+// The walk to take q from (see sdeWorldWalk): the region baked at q's voxel,
+// or the walk so far, whichever has more of its reach left at q. Both give
+// sdeWorld's distance exactly; the more reach, the likelier no search.
+SdeWorldWalk baked_walk(SdeFractal fractal, vec3 q, SdeWorldWalk walk)
+{
+    if (!region_bake_on)
+        return walk;
+    ivec3 i = ivec3(floor((q - region_bake_origin) / region_bake_voxel));
+    if (any(lessThan(i, ivec3(0))) || any(greaterThanEqual(i, ivec3(region_bake_voxels))))
+        return walk;
+    vec4 texel = texelFetch(region_bake, i, 0);
+    // A centimetre short, for the centre's rounding here and on the CPU.
+    float reach = texel.w - 0.01;
+    if (reach <= 0.0)
+        return walk;
+    vec3 center = region_bake_origin + (vec3(i) + 0.5) * region_bake_voxel;
+    float left = reach - length(q - center);
+    if (walk.reach > 0.0 && walk.reach - length(q - walk.center) >= left)
+        return walk;
+    int ix = int(texel.x);
+    int iy = int(texel.y);
+    int iz = int(texel.z);
+    uint h = sdeRegionHash(fractal, ix, iy, iz);
+    walk.center = center;
+    walk.reach = reach;
+    walk.hash = h;
+    walk.site = sdeRegionSite(fractal, ix, iy, iz, h);
+    return walk;
+}
+
 float map(vec3 p, float detail)
 {
-    return sdeApplyCarveGrid(sdeWorld(world_planet(), world_fractal(), p, detail), p, carve_grid());
+    SdeFractal fractal = world_fractal();
+    SdeWorldWalk walk = baked_walk(fractal, p, sdeWorldWalkStart());
+    return sdeApplyCarveGrid(sdeWorldWalk(world_planet(), fractal, p, detail, walk).distance, p, carve_grid());
 }
 
 // A debug view of the orbit trap at p (material_view 1 to 3): the least
@@ -585,11 +625,13 @@ float sde_sun(vec3 p, vec3 dir, float detail, float softness)
     SdePlanet planet = world_planet();
     SdeFractal fractal = world_fractal();
     SdeCarveGrid grid = carve_grid();
+    SdeWorldWalk walk = sdeWorldWalkStart();
     float lit = 1.0;
     float s = 0.0;
     for (int i = 0; i < 96; i++) {
         vec3 q = p + dir * s;
-        float world = sdeWorld(planet, fractal, q, max(detail, 0.002 * s));
+        walk = sdeWorldWalk(planet, fractal, q, max(detail, 0.002 * s), baked_walk(fractal, q, walk));
+        float world = walk.distance;
         float d = sdeApplyCarveGrid(world, q, grid);
         if (d < 0.0005 * s + 0.005)
             return 0.0;
@@ -623,7 +665,8 @@ void fragment()
     bool hit = false;
     int steps = 0;
     // With regions, finding a point's region costs more than the fractal;
-    // the walk remembers it, so only steps nearing a border search again.
+    // the walk remembers it, and the bake supplies it, so only steps near a
+    // border (or outside the bake) search again.
     SdePlanet planet = world_planet();
     SdeFractal fractal = world_fractal();
     SdeCarveGrid grid = carve_grid();
@@ -631,7 +674,7 @@ void fragment()
     for (int i = 0; i < max_steps && t < max_distance; i++) {
         steps = i;
         vec3 q = ro + rd * t;
-        walk = sdeWorldWalk(planet, fractal, q, footprint * t, walk);
+        walk = sdeWorldWalk(planet, fractal, q, footprint * t, baked_walk(fractal, q, walk));
         float d = sdeApplyCarveGrid(walk.distance, q, grid);
         if (d < sdeHitThreshold(t)) {
             hit = true;

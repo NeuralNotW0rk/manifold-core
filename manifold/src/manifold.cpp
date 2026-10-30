@@ -1459,6 +1459,32 @@ uint32_t mf_raycast(const mf_context* ctx, const float origin[3], const float di
     return 0;
 }
 
+mf_result mf_bake_regions(const mf_context* ctx, const float origin[3], float voxel, const uint32_t dims[3],
+                          uint32_t z_begin, uint32_t z_end, float* out)
+{
+    using namespace manifold::sde;
+    if (!ctx || !origin || !dims || !out || !isFinite3(origin) || !(voxel > 0.0f) || !isFinite(voxel)
+        || z_begin > z_end || z_end > dims[2] || ctx->fractal.steps.empty()
+        || ctx->fractal.params.regions.enabled == 0)
+        return MF_ERROR_INVALID_ARGUMENT;
+    const SdeFractal fractal = ctx->fractal.view();
+    for (uint32_t z = z_begin; z < z_end; ++z)
+        for (uint32_t y = 0; y < dims[1]; ++y)
+            for (uint32_t x = 0; x < dims[0]; ++x) {
+                const float3 c(origin[0] + (static_cast<float>(x) + 0.5f) * voxel,
+                               origin[1] + (static_cast<float>(y) + 0.5f) * voxel,
+                               origin[2] + (static_cast<float>(z) + 0.5f) * voxel);
+                const SdeRegionQuery r = sdeRegionFind(ctx->planet, fractal, c);
+                const SdeWorldWalk w = sdeRegionWalkAt(fractal, r, c, 0u, float3(0.0f, 0.0f, 0.0f));
+                float* texel = out + 4 * ((static_cast<size_t>(z - z_begin) * dims[1] + y) * dims[0] + x);
+                texel[0] = static_cast<float>(r.ix);
+                texel[1] = static_cast<float>(r.iy);
+                texel[2] = static_cast<float>(r.iz);
+                texel[3] = w.reach > 0.0f ? w.reach : -1.0f;
+            }
+    return MF_OK;
+}
+
 mf_result mf_carve_add(mf_context* ctx, const mf_carve* carve)
 {
     if (!ctx || !carve || !isValid(*carve))
