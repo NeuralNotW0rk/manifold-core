@@ -1,0 +1,14 @@
+[remap]
+
+importer="glsl"
+type="RDShaderFile"
+uid="uid://xreux8ky77kr"
+path="res://.godot/imported/raymarch_motion.glsl-b7fe6eeb8833ea040725650621408f89.res"
+
+[deps]
+
+source_file="res://raymarch_motion.glsl"
+dest_files=["res://.godot/imported/raymarch_motion.glsl-b7fe6eeb8833ea040725650621408f89.res"]
+
+[params]
+

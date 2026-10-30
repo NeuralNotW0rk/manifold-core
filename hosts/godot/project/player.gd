@@ -63,6 +63,15 @@ func _ready() -> void:
 		_spawn()
 	if not _selftest:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	# FSR2 and TAA keep each pixel's history, which the raymarcher's surface
+	# needs readying for (see RaymarchMotion).
+	var viewport := get_viewport()
+	if viewport.scaling_3d_mode == Viewport.SCALING_3D_MODE_FSR2 or viewport.use_taa:
+		if not camera.compositor:
+			camera.compositor = Compositor.new()
+		var effects := camera.compositor.compositor_effects
+		effects.append(RaymarchMotion.new())
+		camera.compositor.compositor_effects = effects
 
 
 func _spawn() -> void:
