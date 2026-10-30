@@ -103,6 +103,12 @@ func _process(_delta: float) -> bool:
 		_check(depth > 300.0 and depth < 600.0, "regions: all planet, ground at depth %.1f" % depth)
 		_world.world = 0
 		_check(_world.world == 0 and _world.fractal != null and _world.fractal.loop.size() > 0, "world picks a preset")
+		_world.world = -3
+		var box: ManifoldFractal = _world.fractal
+		_check(box != null and box.combine == 1 and is_equal_approx(box.tail[0].u.x * box.scale, 2500.0),
+				"world -3 adds a Mandelbox as wide as the planet")
+		depth = _depth()
+		_check(depth > 0.0 and depth <= 500.01, "planet + Mandelbox keeps the planet: ground at depth %.1f" % depth)
 		_world.world = -1
 		_check(_world.fractal == null and _depth() > 0.0, "world -1 is the planet")
 		print("FRACTAL TEST PASS" if _failures == 0 else "FRACTAL TEST FAIL: %d checks" % _failures)

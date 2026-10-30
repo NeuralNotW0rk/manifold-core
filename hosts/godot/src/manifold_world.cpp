@@ -49,6 +49,20 @@ godot::Ref<godot::ImageTexture> float_texture(const float* data, uint32_t texels
     return godot::ImageTexture::create_from_image(godot::Image::create_from_data(width, height, false, format, bytes));
 }
 
+// The Mandelbox preset added to the planet, its box as wide as the planet
+// (half extents equal to the planet's radius): a benchmark for blending the
+// two, after LatentSpace's 2021 prototype.
+godot::Ref<ManifoldFractal> planet_mandelbox(float planet_radius)
+{
+    godot::Ref<ManifoldFractal> box = ManifoldFractal::from_preset(MF_FRACTAL_MANDELBOX, planet_radius);
+    const godot::Ref<ManifoldFold> shape = box->get_tail()[0];
+    const float zoom = planet_radius / (shape->get_u().x * box->get_scale());
+    box->set_scale(box->get_scale() * zoom);
+    box->set_bound_radius(box->get_bound_radius() * zoom);
+    box->set_combine(MF_COMBINE_UNION);
+    return box;
+}
+
 } // namespace
 
 ManifoldWorld::ManifoldWorld()
@@ -224,12 +238,15 @@ void ManifoldWorld::set_fractal(const godot::Ref<ManifoldFractal>& fractal)
 
 void ManifoldWorld::set_world(int world)
 {
-    world = std::clamp(world, kCustomWorld, static_cast<int>(MF_FRACTAL_PRESET_COUNT) - 1);
+    world = std::clamp(world, kPlanetMandelboxWorld, static_cast<int>(MF_FRACTAL_PRESET_COUNT) - 1);
     if (!context_ || world == world_ || world == kCustomWorld)
         return;
     mf_planet_params planet{};
     mf_get_planet_params(context_, &planet);
-    set_fractal(world < 0 ? godot::Ref<ManifoldFractal>() : ManifoldFractal::from_preset(world, planet.radius));
+    if (world == kPlanetMandelboxWorld)
+        set_fractal(planet_mandelbox(planet.radius));
+    else
+        set_fractal(world < 0 ? godot::Ref<ManifoldFractal>() : ManifoldFractal::from_preset(world, planet.radius));
     world_ = world;
     notify_property_list_changed(); // so the inspector shows the new fractal
 }
@@ -641,7 +658,7 @@ void ManifoldWorld::_bind_methods()
                  "set_viewer_path", "get_viewer_path");
     // A preset picker: `fractal` holds (and saves) what it picks.
     ADD_PROPERTY(PropertyInfo(Variant::INT, "world", godot::PROPERTY_HINT_ENUM,
-                              "Custom:-2,Planet:-1,Mandelbox:0,Menger sponge:1,Sierpinski tetrahedron:2,Mausoleum:3,"
+                              "Custom:-2,Planet:-1,Planet + Mandelbox:-3,Mandelbox:0,Menger sponge:1,Sierpinski tetrahedron:2,Mausoleum:3,"
                               "Tree planet:4,Snow stadium:5,Butterweed hills:6",
                               godot::PROPERTY_USAGE_EDITOR),
                  "set_world", "get_world");

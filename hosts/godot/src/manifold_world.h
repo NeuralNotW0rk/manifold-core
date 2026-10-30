@@ -62,8 +62,10 @@ public:
     // Picks a preset: sets `fractal` to an editable copy of
     // mf_fractal_preset_id `world` sized to the planet, or to null for -1.
     // Reads back as the preset picked last, or kCustomWorld once `fractal`
-    // is set some other way.
+    // is set some other way. kPlanetMandelboxWorld adds a Mandelbox as wide
+    // as the planet to it.
     static constexpr int kCustomWorld = -2;
+    static constexpr int kPlanetMandelboxWorld = -3;
     void set_world(int world);
     int get_world() const { return world_; }
     // The surface point straight out from the planet centre along `direction`.
