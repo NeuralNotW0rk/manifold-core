@@ -2,6 +2,7 @@
 
 [ext_resource type="Script" path="res://player.gd" id="1_player"]
 [ext_resource type="Shader" path="res://terrain.gdshader" id="2_terrain"]
+[ext_resource type="Shader" path="res://space_sky.gdshader" id="3_sky"]
 
 [sub_resource type="ShaderMaterial" id="TerrainRaymarch"]
 shader = ExtResource("2_terrain")
@@ -14,7 +15,8 @@ roughness = 0.9
 radius = 0.4
 height = 1.8
 
-[sub_resource type="ProceduralSkyMaterial" id="SkyMaterial"]
+[sub_resource type="ShaderMaterial" id="SkyMaterial"]
+shader = ExtResource("3_sky")
 
 [sub_resource type="Sky" id="Sky"]
 sky_material = SubResource("SkyMaterial")
@@ -22,7 +24,9 @@ sky_material = SubResource("SkyMaterial")
 [sub_resource type="Environment" id="Environment"]
 background_mode = 2
 sky = SubResource("Sky")
-ambient_light_source = 3
+ambient_light_source = 2
+ambient_light_color = Color(0.32, 0.4, 0.55, 1)
+ambient_light_energy = 0.25
 tonemap_mode = 2
 
 [node name="Main" type="Node3D"]
@@ -48,4 +52,5 @@ shape = SubResource("PlayerShape")
 
 [node name="Camera3D" type="Camera3D" parent="Player"]
 position = Vector3(0, 0.7, 0)
+far = 50000.0
 
