@@ -18,6 +18,11 @@ config/features=PackedStringArray("4.7")
 
 3d/physics_engine="Jolt Physics"
 
+[rendering]
+
+scaling_3d/mode=2
+scaling_3d/scale=0.67
+
 [shader_globals]
 
 manifold_palette_albedo={

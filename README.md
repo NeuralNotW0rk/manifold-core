@@ -93,10 +93,10 @@ player, a Surface Nets mesh gives Jolt something to collide with and casts
 shadows. Click to capture the mouse, WASD to walk, Space to jump, left click to
 dig, right click to fill, Esc to release the mouse.
 
-The raymarcher's cost grows with the pixels it draws, so rendering at a lower
-resolution and upscaling with FSR2 (Project Settings, Rendering > Scaling 3D:
-mode FSR 2.2, scale 0.67) about halves a frame: from 25 to 13 ms in a regions
-view at 1280x720. The raymarcher draws as transparent, which on its own would
+The raymarcher's cost grows with the pixels it draws, so the project renders 3D
+at 0.67 of the window's resolution and upscales with FSR2 (Project Settings,
+Rendering > Scaling 3D), which about halves a frame: from 25 to 13 ms in a
+regions view at 1280x720. A scale of 1 draws every pixel. The raymarcher draws as transparent, which on its own would
 leave FSR2 no motion for it and no history to keep, so `raymarch_motion.gd`,
 which the player adds to its camera under FSR2 or TAA, readies it for them.
 
