@@ -97,16 +97,9 @@ uniform float palette_tile_far = 17.0;
 uniform float palette_height_blend = 0.5;
 uniform float palette_normal_strength = 1.0;
 
-// The fractal's orbit traps (see sde_fractal.h) mark whatever material the
-// terrain chose, in patches, on the fractal and the planet alike: veins where
-// the folded point passed near a fold plane, mostly in rock, and soft stains
-// banded by how near it came to the centre. trap_strength 0 turns them off.
-uniform float trap_strength = 1.0;
-// Vein width, in fractal units: each pass's veins are this over its scale,
-// so finer passes draw finer veins.
-uniform float trap_vein_width = 0.025;
-// Metres across the patches traps show in; about half the surface has them.
-uniform float trap_patch_size = 90.0;
+// The fractal's surfaces are one rock (a palette layer), whatever their slope;
+// the planet's terrain keeps the rules in terrain_weights.
+uniform int fractal_rock = 0;
 
 // The hit, for light().
 varying vec3 hit_world;
@@ -243,39 +236,21 @@ vec3 trap_view(vec3 p, float detail)
     return 0.5 + 0.5 * cos(6.2831853 * (trap.depth * 0.13 + phase));
 }
 
-// Mineral tints for veins and stains: iron, quartz, copper, soot.
-const vec3 kTrapTints[4] = vec3[4](vec3(0.45, 0.22, 0.1), vec3(0.85, 0.83, 0.78), vec3(0.2, 0.42, 0.36),
-                                   vec3(0.08, 0.07, 0.07));
-
-vec3 trap_tint(float x)
+// How much the surface at p is the fractal's rather than the planet's: 1
+// where the fractal's distance is the nearer, fading across the blend.
+// (With regions this measures the fractal's unregioned copy.)
+float fractal_share(vec3 p, float detail)
 {
-    float f = fract(x) * 4.0;
-    int i = int(f);
-    return mix(kTrapTints[i], kTrapTints[(i + 1) % 4], smoothstep(0.3, 0.7, fract(f)));
+    SdeFractal f = world_fractal();
+    if (f.stepCount == 0u)
+        return 0.0;
+    if (f.combine == kSdeCombineReplace && f.regions == 0u)
+        return 1.0;
+    float df = sdeFractalIn(f, sdeFractalFrame(f), p, detail);
+    float dp = sdePlanet(world_planet(), p);
+    return clamp(0.5 + 0.5 * (abs(dp) - abs(df)) / max(f.blend, 1.0), 0.0, 1.0);
 }
 
-// Marks the terrain's material at p with the orbit traps there. rocky (0
-// to 1) is how much of the surface is bare rock, where veins show best.
-void trap_marks(vec3 p, float detail, float rocky, inout vec3 albedo, inout float roughness)
-{
-    vec3 broad = sdeRegionNoise(p * (1.0 / trap_patch_size), 307u);
-    float patch_ = trap_strength * smoothstep(0.42, 0.58, broad.x);
-    if (patch_ <= 0.0)
-        return;
-    SdeOrbitTrap trap = sdeWorldTrap(world_planet(), world_fractal(), p, detail);
-    if (trap.radius > 1.0e19)
-        return; // no fractal
-    float nearest = min(trap.axes.x, min(trap.axes.y, trap.axes.z));
-    float vein = (1.0 - smoothstep(0.0, trap_vein_width, nearest)) * mix(0.35, 1.0, rocky);
-    float stain = smoothstep(0.55, 0.95, 0.5 + 0.5 * cos(6.2831853 * trap.radius * 0.7)) * 0.2;
-    // The tint drifts with the pass the trap closed on and across patches.
-    vec3 tint = trap_tint(trap.depth * 0.29 + broad.y);
-    // Stains shift hue, mostly keeping the material's brightness.
-    float lum = max(dot(tint, vec3(0.3, 0.59, 0.11)), 0.05);
-    albedo = mix(albedo, albedo * (tint / lum) * mix(1.0, 2.0 * lum, 0.3), stain * patch_);
-    albedo = mix(albedo, tint, vein * patch_ * 0.85);
-    roughness = mix(roughness, 0.45, vein * patch_);
-}
 
 // Moves a share k of the weights onto one layer.
 void take_share(inout vec4 w0, inout vec4 w1, int layer, float k)
@@ -618,6 +593,8 @@ void fragment()
     vec4 w0;
     vec4 w1;
     terrain_weights(p, shape, up, height, open, w0, w1);
+    float fractal_own = fractal_share(p, footprint * t);
+    take_share(w0, w1, fractal_rock, fractal_own);
     // The hit's change per pixel, for mip levels. Across a silhouette it
     // jumps to the far surface, so it's held to what a surface this steep
     // to the ray could stretch a pixel to, and a little over.
@@ -636,7 +613,6 @@ void fragment()
     palette_mix(near_, far_, w0, w1, albedo, roughness, occlusion, bumped);
     // Broad light and dark patches, so repeats don't line up into a grid.
     albedo *= mix(0.8, 1.1, sdeRegionNoise(p * (1.0 / 23.0), 233u).x);
-    trap_marks(p, footprint * t, w0.x + w0.y, albedo, roughness);
     if (material_view != 0) {
         albedo = trap_view(p, footprint * t);
         roughness = 0.9;
