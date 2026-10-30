@@ -289,9 +289,10 @@ void take_share(inout vec4 w0, inout vec4 w1, int layer, float k)
 }
 
 // Each layer's share of the terrain at p, summing to 1, from how the surface
-// faces (n against up, away from the planet's centre), its height (0 to 1 of
-// the planet's amplitude) and how open the space above it is (0 to 1).
-// Noise moves every boundary so none follows a contour.
+// faces (n against up, away from the planet's centre), its height (in the
+// planet's amplitudes above its radius: 0 to 1 is the terrain's range, and
+// below 0 is underground, inside a fractal) and how open the space above it
+// is (0 to 1). Noise moves every boundary so none follows a contour.
 void terrain_weights(vec3 p, vec3 n, vec3 up, float height, float open, out vec4 w0, out vec4 w1)
 {
     vec3 broad = sdeRegionNoise(p * (1.0 / 41.0), 81u);
@@ -300,13 +301,20 @@ void terrain_weights(vec3 p, vec3 n, vec3 up, float height, float open, out vec4
     float cliff = 1.0 - smoothstep(0.5, 0.68, f);
     float flat_ = smoothstep(0.72, 0.86, f);
     float ledge = 1.0 - cliff - flat_;
-    float strata = smoothstep(0.35, 0.65, broad.y);
+    // Cliffs alternate between the two rocks in layers, bent by noise, as
+    // rock is laid down.
+    // How much of each layer is strata varies too, from a sliver to most.
+    float layer = fract(length(p - planet_center) / 37.0 + broad.y * 0.9);
+    float cut = 0.2 + 0.65 * broad.z;
+    float strata = smoothstep(cut - 0.04, cut + 0.04, layer) * (1.0 - smoothstep(0.94, 1.0, layer));
     float grass = flat_ * smoothstep(0.35, 0.6, broad.z + (fine.y - 0.5) * 0.3);
-    w0 = vec4(cliff * (1.0 - strata), cliff * strata, ledge, flat_ - grass);
-    w1 = vec4(grass, 0.0, 0.0, 0.0);
+    // Underground, no grass or sand: floors are scree.
+    float under = smoothstep(0.1, 0.4, -height + (broad.z - 0.5) * 0.1);
+    w0 = vec4(cliff * (1.0 - strata), cliff * strata, ledge + flat_ * under, (flat_ - grass) * (1.0 - under));
+    w1 = vec4(grass * (1.0 - under), 0.0, 0.0, 0.0);
 
     float low = 1.0 - smoothstep(0.06, 0.16, height + (broad.x - 0.5) * 0.08);
-    take_share(w0, w1, kLayerSand, low * (1.0 - cliff));
+    take_share(w0, w1, kLayerSand, low * (1.0 - cliff) * (1.0 - under));
     // Distance estimates run under the true distance, so even open ground
     // reads only about 0.3 to 0.5 open.
     float shut = 1.0 - smoothstep(0.15, 0.3, open + (fine.z - 0.5) * 0.1);
@@ -337,14 +345,17 @@ struct PaletteHit
 
 // Planes and their uv follow Ben Golus's triplanar normal mapping, mirrored
 // on the negative sides so textures read the same way round on all six.
-// dpdx and dpdy are the hit's change per pixel across and down the screen;
+// shape is the surface's normal without its finest bumps, which picks the
+// planes so they don't flip bump by bump; n, with them, is what the texture's
+// normals bend. dpdx and dpdy are the hit's change per pixel across and down
+// the screen;
 // tile is metres per repeat.
-PaletteHit palette_hit(vec3 p, vec3 n, vec3 dpdx, vec3 dpdy, float tile)
+PaletteHit palette_hit(vec3 p, vec3 n, vec3 shape, vec3 dpdx, vec3 dpdy, float tile)
 {
     PaletteHit h;
-    vec3 b = pow(abs(n), vec3(4.0));
+    vec3 b = pow(abs(shape), vec3(4.0));
     h.blend = b / (b.x + b.y + b.z);
-    h.axis_sign = vec3(n.x < 0.0 ? -1.0 : 1.0, n.y < 0.0 ? -1.0 : 1.0, n.z < 0.0 ? -1.0 : 1.0);
+    h.axis_sign = vec3(shape.x < 0.0 ? -1.0 : 1.0, shape.y < 0.0 ? -1.0 : 1.0, shape.z < 0.0 ? -1.0 : 1.0);
     h.n = n;
     vec3 q = p / tile;
     vec3 qx = dpdx / tile;
@@ -586,22 +597,27 @@ void fragment()
 
     vec3 p = ro + rd * t;
     vec3 n = sde_normal(p, 0.001 * t + 0.01, footprint * t);
+    // The shape's orientation a few metres across, for choosing and
+    // projecting materials: per pixel, every bump of a fractal would flip
+    // the slope and switch material.
+    float shape_scale = max(4.0, 0.03 * t);
+    vec3 shape = sde_normal(p, shape_scale, shape_scale);
     // Near occlusion shades crevices; openness and the ray's steps say how
     // enclosed the place is. The fill takes the near term only halfway, so
     // it shades the cave's shape without dimming it all.
     float near = 1.0;
     if (ao_strength > 0.0)
         near = sde_ao(p, n, max(ao_radius * t, 0.05), footprint * t);
-    float open = sde_openness(p, n, footprint * t);
+    float open = sde_openness(p, shape, footprint * t);
     float enclosed = 1.0 - step_occlusion * min(float(steps) / 96.0, 1.0);
     if (openness > 0.0)
         enclosed *= mix(1.0, open, openness);
 
     vec3 up = normalize(p - planet_center);
-    float height = clamp((length(p - planet_center) - planet_radius) / max(planet_amplitude, 1.0), 0.0, 1.0);
+    float height = (length(p - planet_center) - planet_radius) / max(planet_amplitude, 1.0);
     vec4 w0;
     vec4 w1;
-    terrain_weights(p, n, up, height, open, w0, w1);
+    terrain_weights(p, shape, up, height, open, w0, w1);
     // The hit's change per pixel, for mip levels. Across a silhouette it
     // jumps to the far surface, so it's held to what a surface this steep
     // to the ray could stretch a pixel to, and a little over.
@@ -615,8 +631,8 @@ void fragment()
     float roughness;
     float occlusion;
     vec3 bumped;
-    PaletteHit near_ = palette_hit(p, n, dpdx, dpdy, palette_tile);
-    PaletteHit far_ = palette_hit(p, n, dpdx, dpdy, palette_tile_far);
+    PaletteHit near_ = palette_hit(p, n, shape, dpdx, dpdy, palette_tile);
+    PaletteHit far_ = palette_hit(p, n, shape, dpdx, dpdy, palette_tile_far);
     palette_mix(near_, far_, w0, w1, albedo, roughness, occlusion, bumped);
     // Broad light and dark patches, so repeats don't line up into a grid.
     albedo *= mix(0.8, 1.1, sdeRegionNoise(p * (1.0 / 23.0), 233u).x);
