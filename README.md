@@ -140,6 +140,12 @@ makes borders sharp instead, walls with no band (50 ms there, against 15 ms
 without regions), and suits regions seen up close. What's left is the search
 for each step's region; baking regions on a grid didn't remove it beside a
 wall (see [docs/experiments/region-bake.md](docs/experiments/region-bake.md)).
+With sharp borders and a `region_warp` of 0 as well, the walls are flat, and
+Godot's raymarcher walks each ray through the regions cell by cell instead:
+it finds the region once, works out where the ray leaves it, and marches that
+region's world alone up to there. In a view among the regions at 1908x960,
+that takes a frame from about 49 ms to 32; seen from 2.5 km up at 720p, from
+24 ms to 16.
 
 The mesher can prove air empty inside fractals but rarely rock solid: a
 fractal's distance estimate inside rock is far too small. ManifoldWorld's

@@ -46,6 +46,9 @@ uniform vec3 carve_add_max = vec3(-1.0);
 // out of the horizon when seen from low down. Only rays that need the steps
 // take them, so a high budget costs little.
 uniform int max_steps = 1024;
+// Rays walk regions cell by cell where borders are flat walls (see
+// ray_cell); false searches for the region at every step instead.
+uniform bool region_traverse = true;
 uniform float max_distance = 20000.0;
 // Fractal features smaller than this many pixels are left out (see
 // sde_fractal.h), which keeps them from sparkling and saves iterations far
@@ -240,6 +243,101 @@ SdeCarveGrid carve_grid()
 {
     return SdeCarveGrid(uint(carve_cell_mask), uint(carve_global_count), uint(carve_listed_count), carve_add_min,
                         carve_add_max);
+}
+
+// Regions with sharp borders and no warp are Voronoi cells with flat walls,
+// each the plane halfway between two cells' sites, so a ray can walk through
+// them cell by cell: search once for the cell it's in, intersect the ray with
+// the walls toward the 26 neighbouring cubes' sites, and march that cell's
+// world alone up to where the ray leaves it.
+struct RayCell
+{
+    uint hash;
+    vec3 site; // grid units
+    float exit; // metres along the ray where it leaves the cell; < 0: none yet
+};
+
+RayCell ray_cell(SdePlanet planet, SdeFractal fractal, vec3 ro, vec3 rd, float t)
+{
+    RayCell c;
+    SdeRegionQuery r = sdeRegionFind(planet, fractal, ro + rd * t);
+    c.hash = sdeRegionHash(fractal, r.ix, r.iy, r.iz);
+    c.site = sdeRegionSite(fractal, r.ix, r.iy, r.iz, c.hash);
+    // The ray in grid units is og + dg * t.
+    vec3 og = (ro - planet.center) / fractal.regionSize;
+    vec3 dg = rd / fractal.regionSize;
+    float own = dot(c.site, c.site);
+    c.exit = 1.0e20;
+    for (int x = r.ix - 1; x <= r.ix + 1; x++)
+        for (int y = r.iy - 1; y <= r.iy + 1; y++)
+            for (int z = r.iz - 1; z <= r.iz + 1; z++) {
+                if (x == r.ix && y == r.iy && z == r.iz)
+                    continue;
+                vec3 s = sdeRegionSite(fractal, x, y, z, sdeRegionHash(fractal, x, y, z));
+                vec3 a = s - c.site;
+                float toward = dot(dg, a);
+                if (toward <= 0.0)
+                    continue;
+                // The wall: points q with dot(q, a) = (|s|^2 - |site|^2) / 2.
+                // One already behind is rounding at a wall the search put
+                // us inside of: trust the search.
+                float wall = (0.5 * (dot(s, s) - own) - dot(og, a)) / toward;
+                if (wall > t)
+                    c.exit = min(c.exit, wall);
+            }
+    return c;
+}
+
+float ray_cell_world(SdePlanet planet, SdeFractal fractal, RayCell c, vec3 p, float detail)
+{
+    SdeFractalFrame f = sdeRegionFrame(planet, fractal, c.hash, c.site);
+    float a = 0.0;
+    if (sdeRegionUsesPlanet(fractal, f) == 1u)
+        a = sdePlanet(planet, p);
+    float copy = 0.0;
+    if (f.filled == 1u)
+        copy = sdeFractalIn(fractal, f, p, detail);
+    return sdeRegionDistance(fractal, f, a, copy);
+}
+
+// Whether rays can walk cells (see ray_cell): sharp borders, no warp.
+bool ray_cells_on(SdeFractal fractal)
+{
+    return region_traverse && fractal.stepCount != 0u && fractal.regions != 0u && fractal.regionTransition <= 0.0
+           && fractal.regionWarp <= 0.0;
+}
+
+// The world's distance at ro + rd * t for a ray walking cells, before carves:
+// within hit (the caller's hit test) of a wall, t moves just past it first,
+// so the wall itself never reads as a hit. Start with cell.exit < 0.
+float ray_cell_step(SdePlanet planet, SdeFractal fractal, vec3 ro, vec3 rd, float detail, float hit, inout float t,
+                    inout RayCell cell)
+{
+    vec3 q = ro + rd * t;
+    float clear = sdeRegionClear(planet, fractal, q);
+    if (clear >= sdeRegionClearSkip(fractal)) {
+        cell.exit = -1.0; // clear of every region: no cell needed
+        return clear;
+    }
+    if (cell.exit < 0.0 || t >= cell.exit)
+        cell = ray_cell(planet, fractal, ro, rd, t);
+    float world = ray_cell_world(planet, fractal, cell, q, detail);
+    // At a wall the cell's world says nothing about the far side: cross it
+    // and look again from there (twice more at an edge or corner). The far
+    // cell's rock there is the wall's face.
+    for (int k = 0; k < 3 && world > cell.exit - t && cell.exit - t < hit; k++) {
+        t = cell.exit + 0.001 * (1.0 + 0.001 * t);
+        q = ro + rd * t;
+        cell = ray_cell(planet, fractal, ro, rd, t);
+        world = ray_cell_world(planet, fractal, cell, q, detail);
+    }
+    // Up to the wall at most, unless it's rock right there.
+    world = min(world, cell.exit - t);
+    if (clear > world) {
+        cell.exit = -1.0;
+        return clear;
+    }
+    return world;
 }
 
 float map(vec3 p, float detail)
@@ -585,11 +683,18 @@ float sde_sun(vec3 p, vec3 dir, float detail, float softness)
     SdePlanet planet = world_planet();
     SdeFractal fractal = world_fractal();
     SdeCarveGrid grid = carve_grid();
+    bool cells = ray_cells_on(fractal);
+    RayCell cell;
+    cell.exit = -1.0;
     float lit = 1.0;
     float s = 0.0;
     for (int i = 0; i < 96; i++) {
+        float world;
+        if (cells)
+            world = ray_cell_step(planet, fractal, p, dir, max(detail, 0.002 * s), 0.0005 * s + 0.005, s, cell);
+        else
+            world = sdeWorld(planet, fractal, p + dir * s, max(detail, 0.002 * s));
         vec3 q = p + dir * s;
-        float world = sdeWorld(planet, fractal, q, max(detail, 0.002 * s));
         float d = sdeApplyCarveGrid(world, q, grid);
         if (d < 0.0005 * s + 0.005)
             return 0.0;
@@ -628,11 +733,20 @@ void fragment()
     SdeFractal fractal = world_fractal();
     SdeCarveGrid grid = carve_grid();
     SdeWorldWalk walk = sdeWorldWalkStart();
+    bool cells = ray_cells_on(fractal);
+    RayCell cell;
+    cell.exit = -1.0;
     for (int i = 0; i < max_steps && t < max_distance; i++) {
         steps = i;
+        float world;
+        if (cells) {
+            world = ray_cell_step(planet, fractal, ro, rd, footprint * t, sdeHitThreshold(t), t, cell);
+        } else {
+            walk = sdeWorldWalk(planet, fractal, ro + rd * t, footprint * t, walk);
+            world = walk.distance;
+        }
         vec3 q = ro + rd * t;
-        walk = sdeWorldWalk(planet, fractal, q, footprint * t, walk);
-        float d = sdeApplyCarveGrid(walk.distance, q, grid);
+        float d = sdeApplyCarveGrid(world, q, grid);
         if (d < sdeHitThreshold(t)) {
             hit = true;
             break;
