@@ -46,6 +46,12 @@ uniform vec3 carve_add_max = vec3(-1.0);
 // out of the horizon when seen from low down. Only rays that need the steps
 // take them, so a high budget costs little.
 uniform int max_steps = 1024;
+// Over-relaxed sphere tracing (Keinert et al., "Enhanced Sphere Tracing",
+// 2014): each step goes this many times the distance, which a ray skimming
+// a surface (whose distance shrinks slowly) can afford. A step that
+// overshoots is caught at the next point and retaken unrelaxed. 1 turns it
+// off.
+uniform float relax = 1.5;
 // Rays walk regions cell by cell where borders are flat walls (see
 // ray_cell); false searches for the region at every step instead.
 uniform bool region_traverse = true;
@@ -726,7 +732,9 @@ void fragment()
     float footprint = detail_pixels * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
     float t = 0.0;
     bool hit = false;
-    int steps = 0;
+    // Steps the ray took, counting a relaxed step as the steps it stands in
+    // for, so that relaxing doesn't lighten step_occlusion.
+    float steps = 0.0;
     // With regions, finding a point's region costs more than the fractal;
     // the walk remembers it, so only steps nearing a border search again.
     SdePlanet planet = world_planet();
@@ -736,22 +744,49 @@ void fragment()
     bool cells = ray_cells_on(fractal);
     RayCell cell;
     cell.exit = -1.0;
+    // Over-relaxed steps (see relax): the last point's distance and the
+    // step taken from it.
+    float omega = relax;
+    float last = 0.0;
+    float stride = 0.0;
     for (int i = 0; i < max_steps && t < max_distance; i++) {
-        steps = i;
         float world;
+        float from = t;
         if (cells) {
             world = ray_cell_step(planet, fractal, ro, rd, footprint * t, sdeHitThreshold(t), t, cell);
         } else {
             walk = sdeWorldWalk(planet, fractal, ro + rd * t, footprint * t, walk);
             world = walk.distance;
         }
+        if (t != from)
+            stride = 0.0; // crossed a cell's wall: nothing to check against
         vec3 q = ro + rd * t;
         float d = sdeApplyCarveGrid(world, q, grid);
+        // A step past the last point's distance is safe only if the spheres
+        // clear around the two points overlap: if not, a surface could lie
+        // between them, so go back to where the distance alone would have
+        // stepped, and take this one step unrelaxed.
+        if (omega > 1.0 && abs(d) + last < stride) {
+            t -= stride - last;
+            stride = 0.0;
+            omega = 1.0;
+            cell.exit = -1.0;
+            continue;
+        }
         if (d < sdeHitThreshold(t)) {
             hit = true;
             break;
         }
-        t += d;
+        last = d;
+        stride = d * omega;
+        // Unrelaxed where the next point couldn't check the step: past
+        // max_distance the ray ends, and past a cell's wall the next cell's
+        // distance says nothing about this one's rock.
+        if (t + stride >= max_distance || (cell.exit > 0.0 && t + stride > cell.exit))
+            stride = d;
+        t += stride;
+        steps += omega;
+        omega = relax;
     }
     // Rays that run out of steps are grazing a ridge; count them as hits like
     // the native host does, to avoid sky-coloured cracks along silhouettes.
@@ -772,7 +807,7 @@ void fragment()
     if (ao_strength > 0.0)
         near = sde_ao(p, n, max(ao_radius * t, 0.05), footprint * t);
     float open = sde_openness(p, shape, footprint * t);
-    float enclosed = 1.0 - step_occlusion * min(float(steps) / 96.0, 1.0);
+    float enclosed = 1.0 - step_occlusion * min(steps / 96.0, 1.0);
     if (openness > 0.0)
         enclosed *= mix(1.0, open, openness);
 
