@@ -106,12 +106,12 @@ uniform float palette_normal_strength = 1.0;
 // rocks along the lines, through the second, to the third away from them
 // (kLayerDarkRock, kLayerRock, kLayerTanRock), and from darker to lighter.
 // Give all three the same layer to grade by tone alone.
-const int kStrataRocks[3] = int[3](8, 0, 9);
+const int kStrataRocks[3] = int[3](0, 0, 0);
 // How far from a fold plane, in fractal units of the trap's distance, the
 // gradient reaches its end.
 uniform float strata_range = 0.3;
 // How much darker the rock is along the lines and lighter away from them.
-uniform float strata_tone = 0.25;
+uniform float strata_tone = 0.7;
 
 // The hit, for light().
 varying vec3 hit_world;
