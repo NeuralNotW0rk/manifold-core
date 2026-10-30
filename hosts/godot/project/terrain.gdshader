@@ -51,7 +51,8 @@ uniform float ao_radius = 0.04;
 //     does in narrow, cluttered places and grazing past walls. Set by
 //     ManifoldWorld.step_occlusion.
 //   openness: darker where the space along the surface normal is small,
-//     out to about 80 m. Off by default, like ao_strength.
+//     out to about 80 m. Off by default, like ao_strength. (Materials
+//     measure it either way, to grow moss where it's enclosed.)
 //   sun_shadows: sunlight only where the sun is in view of the surface.
 // The first two dim ambient light, and direct light by ao_light_affect.
 uniform float step_occlusion = 0.8;
@@ -69,6 +70,32 @@ uniform vec3 cave_fill_color : source_color = vec3(1.0, 0.92, 0.8);
 // 0 draws materials; 1 to 3 show the fractal's orbit traps (see trap_view).
 // ManifoldWorld.material_view sets it.
 uniform int material_view = 0;
+
+// The material palette, one material per layer: hosts/godot/fetch_palette.cmake
+// builds it, and project.godot's shader globals point here.
+//   albedo: colour in rgb, height in a
+//   surface: OpenGL normal x, y in rg, roughness in b, occlusion in a
+global uniform sampler2DArray manifold_palette_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+global uniform sampler2DArray manifold_palette_surface : filter_linear_mipmap_anisotropic, repeat_enable;
+// Layers, in fetch_palette.cmake's order.
+const int kLayerRock = 0;
+const int kLayerStrata = 1;
+const int kLayerScree = 2;
+const int kLayerGround = 3;
+const int kLayerGrass = 4;
+const int kLayerMoss = 5;
+const int kLayerSand = 6;
+const int kLayerSnow = 7;
+const int kLayers = 8;
+// Metres per repeat of a material's texture. Far off, where repeats would
+// line up into a grid, it crossfades to palette_tile_far.
+uniform float palette_tile = 3.0;
+uniform float palette_tile_far = 17.0;
+// How far a material's own bumps decide where it shows, against its share:
+// 0 crossfades materials; higher lets pebbles and tufts poke through the
+// material beside them.
+uniform float palette_height_blend = 0.5;
+uniform float palette_normal_strength = 1.0;
 
 // The hit, for light().
 varying vec3 hit_world;
@@ -205,6 +232,215 @@ vec3 trap_view(vec3 p, float detail)
     return 0.5 + 0.5 * cos(6.2831853 * (trap.depth * 0.13 + phase));
 }
 
+// Moves a share k of the weights onto one layer.
+void take_share(inout vec4 w0, inout vec4 w1, int layer, float k)
+{
+    w0 *= 1.0 - k;
+    w1 *= 1.0 - k;
+    if (layer < 4)
+        w0[layer] += k;
+    else
+        w1[layer - 4] += k;
+}
+
+// Each layer's share of the terrain at p, summing to 1, from how the surface
+// faces (n against up, away from the planet's centre), its height (0 to 1 of
+// the planet's amplitude) and how open the space above it is (0 to 1).
+// Noise moves every boundary so none follows a contour.
+void terrain_weights(vec3 p, vec3 n, vec3 up, float height, float open, out vec4 w0, out vec4 w1)
+{
+    vec3 broad = sdeRegionNoise(p * (1.0 / 41.0), 81u);
+    vec3 fine = sdeRegionNoise(p * (1.0 / 5.3), 151u);
+    float f = dot(n, up) + (fine.x - 0.5) * 0.2 + (broad.x - 0.5) * 0.1;
+    float cliff = 1.0 - smoothstep(0.5, 0.68, f);
+    float flat_ = smoothstep(0.72, 0.86, f);
+    float ledge = 1.0 - cliff - flat_;
+    float strata = smoothstep(0.35, 0.65, broad.y);
+    float grass = flat_ * smoothstep(0.35, 0.6, broad.z + (fine.y - 0.5) * 0.3);
+    w0 = vec4(cliff * (1.0 - strata), cliff * strata, ledge, flat_ - grass);
+    w1 = vec4(grass, 0.0, 0.0, 0.0);
+
+    float low = 1.0 - smoothstep(0.06, 0.16, height + (broad.x - 0.5) * 0.08);
+    take_share(w0, w1, kLayerSand, low * (1.0 - cliff));
+    // Distance estimates run under the true distance, so even open ground
+    // reads only about 0.3 to 0.5 open.
+    float shut = 1.0 - smoothstep(0.15, 0.3, open + (fine.z - 0.5) * 0.1);
+    take_share(w0, w1, kLayerMoss, shut * smoothstep(0.1, 0.4, f));
+    float snow = smoothstep(0.55, 0.7, height + (broad.z - 0.5) * 0.1) * smoothstep(0.6, 0.8, f);
+    take_share(w0, w1, kLayerSnow, snow);
+}
+
+// Where and how to sample the palette at a hit: triplanar, each axis's
+// plane weighted by how squarely the surface faces it, with mip levels from
+// how far the hit moves between pixels.
+struct PaletteHit
+{
+    vec3 blend;
+    vec3 axis_sign;
+    vec2 uv_x;
+    vec2 uv_y;
+    vec2 uv_z;
+    vec2 dx_x;
+    vec2 dy_x;
+    vec2 dx_y;
+    vec2 dy_y;
+    vec2 dx_z;
+    vec2 dy_z;
+    vec3 n;
+    float spread; // repeats of the texture a pixel spans
+};
+
+// Planes and their uv follow Ben Golus's triplanar normal mapping, mirrored
+// on the negative sides so textures read the same way round on all six.
+// dpdx and dpdy are the hit's change per pixel across and down the screen;
+// tile is metres per repeat.
+PaletteHit palette_hit(vec3 p, vec3 n, vec3 dpdx, vec3 dpdy, float tile)
+{
+    PaletteHit h;
+    vec3 b = pow(abs(n), vec3(4.0));
+    h.blend = b / (b.x + b.y + b.z);
+    h.axis_sign = vec3(n.x < 0.0 ? -1.0 : 1.0, n.y < 0.0 ? -1.0 : 1.0, n.z < 0.0 ? -1.0 : 1.0);
+    h.n = n;
+    vec3 q = p / tile;
+    vec3 qx = dpdx / tile;
+    vec3 qy = dpdy / tile;
+    h.uv_x = vec2(q.z * h.axis_sign.x, q.y);
+    h.uv_y = vec2(q.x * h.axis_sign.y, q.z);
+    h.uv_z = vec2(-q.x * h.axis_sign.z, q.y);
+    h.dx_x = vec2(qx.z * h.axis_sign.x, qx.y);
+    h.dy_x = vec2(qy.z * h.axis_sign.x, qy.y);
+    h.dx_y = vec2(qx.x * h.axis_sign.y, qx.z);
+    h.dy_y = vec2(qy.x * h.axis_sign.y, qy.z);
+    h.dx_z = vec2(-qx.x * h.axis_sign.z, qx.y);
+    h.dy_z = vec2(-qy.x * h.axis_sign.z, qy.y);
+    h.spread = max(length(qx), length(qy));
+    return h;
+}
+
+// A normal map texel's xy, as a tangent-space normal.
+vec3 unpack_normal(vec2 xy)
+{
+    vec2 t = (xy * 2.0 - 1.0) * palette_normal_strength;
+    return vec3(t, sqrt(max(1.0 - dot(t, t), 0.0)));
+}
+
+// One layer at the hit: albedo (height in a), surface (roughness in b,
+// occlusion in a) and the bumped world normal. Planes facing away from the
+// surface are skipped.
+void palette_layer(PaletteHit h, int layer, out vec4 albedo, out vec4 surface, out vec3 normal)
+{
+    albedo = vec4(0.0);
+    surface = vec4(0.0);
+    vec3 nx = vec3(0.0);
+    vec3 ny = vec3(0.0);
+    vec3 nz = vec3(0.0);
+    float l = float(layer);
+    if (h.blend.x > 0.01) {
+        vec4 a = textureGrad(manifold_palette_albedo, vec3(h.uv_x, l), h.dx_x, h.dy_x);
+        vec4 s = textureGrad(manifold_palette_surface, vec3(h.uv_x, l), h.dx_x, h.dy_x);
+        albedo += a * h.blend.x;
+        surface += s * h.blend.x;
+        vec3 t = unpack_normal(s.xy);
+        t.x *= h.axis_sign.x;
+        nx = vec3(t.xy + h.n.zy, abs(t.z) * h.n.x); // whiteout blend
+    }
+    if (h.blend.y > 0.01) {
+        vec4 a = textureGrad(manifold_palette_albedo, vec3(h.uv_y, l), h.dx_y, h.dy_y);
+        vec4 s = textureGrad(manifold_palette_surface, vec3(h.uv_y, l), h.dx_y, h.dy_y);
+        albedo += a * h.blend.y;
+        surface += s * h.blend.y;
+        vec3 t = unpack_normal(s.xy);
+        t.x *= h.axis_sign.y;
+        ny = vec3(t.xy + h.n.xz, abs(t.z) * h.n.y);
+    }
+    if (h.blend.z > 0.01) {
+        vec4 a = textureGrad(manifold_palette_albedo, vec3(h.uv_z, l), h.dx_z, h.dy_z);
+        vec4 s = textureGrad(manifold_palette_surface, vec3(h.uv_z, l), h.dx_z, h.dy_z);
+        albedo += a * h.blend.z;
+        surface += s * h.blend.z;
+        vec3 t = unpack_normal(s.xy);
+        t.x *= -h.axis_sign.z;
+        nz = vec3(t.xy + h.n.xy, abs(t.z) * h.n.z);
+    }
+    normal = nx.zyx * h.blend.x + ny.xzy * h.blend.y + nz * h.blend.z;
+    // Skipped planes' weight goes unsampled: scale the rest back up.
+    float kept = (h.blend.x > 0.01 ? h.blend.x : 0.0) + (h.blend.y > 0.01 ? h.blend.y : 0.0)
+               + (h.blend.z > 0.01 ? h.blend.z : 0.0);
+    albedo /= kept;
+    surface /= kept;
+}
+
+// Height blending leaves a layer whose score is this far under the highest
+// out entirely; within it, layers mix. Far off, mip levels average each
+// texture's heights flat, which would draw boundaries as hard lines, so
+// the band widens as a pixel spans more of a texture.
+const float kPaletteBlendDepth = 0.08;
+const float kPaletteBlendDepthFar = 0.5;
+
+// A layer at both repeat sizes, crossfaded by far (0 all near, 1 all far);
+// each size is sampled only where it shows.
+void palette_layer_lod(PaletteHit near_, PaletteHit far_, float far, int layer, out vec4 albedo, out vec4 surface,
+                       out vec3 normal)
+{
+    albedo = vec4(0.0);
+    surface = vec4(0.0);
+    normal = vec3(0.0);
+    if (far < 1.0)
+        palette_layer(near_, layer, albedo, surface, normal);
+    if (far > 0.0) {
+        vec4 a;
+        vec4 s;
+        vec3 nn;
+        palette_layer(far_, layer, a, s, nn);
+        albedo = mix(albedo, a, far);
+        surface = mix(surface, s, far);
+        normal = mix(normal, nn, far);
+    }
+}
+
+// The palette mixed by layer weights w0 (layers 0 to 3) and w1 (4 to 7).
+// Each layer scores its weight plus its height, so where two meet, the one
+// standing higher at that texel wins, as sand fills the cracks between
+// stones, rather than the two fading through each other. near_ and far_ are
+// the hit at palette_tile and palette_tile_far.
+void palette_mix(PaletteHit near_, PaletteHit far_, vec4 w0, vec4 w1, out vec3 albedo, out float roughness,
+                 out float occlusion, out vec3 normal)
+{
+    vec4 albedos[kLayers];
+    vec4 surfaces[kLayers];
+    vec3 normals[kLayers];
+    float scores[kLayers];
+    float depth = mix(kPaletteBlendDepth, kPaletteBlendDepthFar, smoothstep(0.004, 0.05, near_.spread));
+    float far = smoothstep(0.01, 0.04, near_.spread);
+    float top = -1.0e20;
+    for (int i = 0; i < kLayers; i++) {
+        float w = i < 4 ? w0[i] : w1[i - 4];
+        scores[i] = -1.0e20;
+        if (w < 0.02)
+            continue;
+        palette_layer_lod(near_, far_, far, i, albedos[i], surfaces[i], normals[i]);
+        scores[i] = w + albedos[i].a * palette_height_blend;
+        top = max(top, scores[i]);
+    }
+    vec3 a = vec3(0.0);
+    vec4 s = vec4(0.0);
+    vec3 nn = vec3(0.0);
+    float total = 0.0;
+    for (int i = 0; i < kLayers; i++) {
+        float b = max(scores[i] - top + depth, 0.0);
+        if (b <= 0.0)
+            continue;
+        a += albedos[i].rgb * b;
+        s += surfaces[i] * b;
+        nn += normals[i] * b;
+        total += b;
+    }
+    albedo = a / total;
+    roughness = s.b / total;
+    occlusion = s.a / total;
+    normal = normalize(nn);
+}
+
 vec3 sde_normal(vec3 p, float e, float detail)
 {
     vec2 k = vec2(1.0, -1.0);
@@ -305,29 +541,50 @@ void fragment()
 
     vec3 p = ro + rd * t;
     vec3 n = sde_normal(p, 0.001 * t + 0.01, footprint * t);
-    vec3 up = normalize(p - planet_center);
-    float flatness = dot(n, up);
-    float height = clamp((length(p - planet_center) - planet_radius) / max(planet_amplitude, 1.0), 0.0, 1.0);
-    vec3 grass = vec3(0.18, 0.3, 0.1);
-    vec3 rock = vec3(0.35, 0.3, 0.26);
-    vec3 snow = vec3(0.9, 0.92, 0.95);
-    vec3 albedo = mix(rock, grass, smoothstep(0.7, 0.85, flatness));
-    albedo = mix(albedo, snow, smoothstep(0.55, 0.7, height) * smoothstep(0.6, 0.8, flatness));
-    if (material_view != 0)
-        albedo = trap_view(p, footprint * t);
-
-    ALBEDO = albedo;
-    ROUGHNESS = 0.9;
     // Near occlusion shades crevices; openness and the ray's steps say how
     // enclosed the place is. The fill takes the near term only halfway, so
     // it shades the cave's shape without dimming it all.
     float near = 1.0;
     if (ao_strength > 0.0)
         near = sde_ao(p, n, max(ao_radius * t, 0.05), footprint * t);
+    float open = sde_openness(p, n, footprint * t);
     float enclosed = 1.0 - step_occlusion * min(float(steps) / 96.0, 1.0);
     if (openness > 0.0)
-        enclosed *= mix(1.0, sde_openness(p, n, footprint * t), openness);
-    AO = near * enclosed;
+        enclosed *= mix(1.0, open, openness);
+
+    vec3 up = normalize(p - planet_center);
+    float height = clamp((length(p - planet_center) - planet_radius) / max(planet_amplitude, 1.0), 0.0, 1.0);
+    vec4 w0;
+    vec4 w1;
+    terrain_weights(p, n, up, height, open, w0, w1);
+    // The hit's change per pixel, for mip levels. Across a silhouette it
+    // jumps to the far surface, so it's held to what a surface this steep
+    // to the ray could stretch a pixel to, and a little over.
+    float pixel = 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y) * t;
+    vec3 dpdx = dFdx(p);
+    vec3 dpdy = dFdy(p);
+    float most = 2.0 * pixel / max(abs(dot(n, rd)), 0.02);
+    dpdx *= min(1.0, most / max(length(dpdx), 1.0e-6));
+    dpdy *= min(1.0, most / max(length(dpdy), 1.0e-6));
+    vec3 albedo;
+    float roughness;
+    float occlusion;
+    vec3 bumped;
+    PaletteHit near_ = palette_hit(p, n, dpdx, dpdy, palette_tile);
+    PaletteHit far_ = palette_hit(p, n, dpdx, dpdy, palette_tile_far);
+    palette_mix(near_, far_, w0, w1, albedo, roughness, occlusion, bumped);
+    // Broad light and dark patches, so repeats don't line up into a grid.
+    albedo *= mix(0.8, 1.1, sdeRegionNoise(p * (1.0 / 23.0), 233u).x);
+    if (material_view != 0) {
+        albedo = trap_view(p, footprint * t);
+        roughness = 0.9;
+        occlusion = 1.0;
+        bumped = n;
+    }
+
+    ALBEDO = albedo;
+    ROUGHNESS = roughness;
+    AO = near * enclosed * occlusion;
     AO_LIGHT_AFFECT = ao_light_affect;
     float fill = cave_fill * enclosed * mix(1.0, near, 0.5) * exp(-t / cave_fill_range);
     EMISSION = albedo * cave_fill_color * fill;
@@ -335,7 +592,7 @@ void fragment()
     hit_normal = n;
     hit_t = t;
     hit_detail = footprint * t;
-    NORMAL = normalize((VIEW_MATRIX * vec4(n, 0.0)).xyz);
+    NORMAL = normalize((VIEW_MATRIX * vec4(bumped, 0.0)).xyz);
     // Godot lights (and shadows) a fragment at VERTEX, which here is the quad
     // in front of the camera; LIGHT_VERTEX moves that to the raymarched hit.
     vec4 view_hit = VIEW_MATRIX * vec4(p, 1.0);

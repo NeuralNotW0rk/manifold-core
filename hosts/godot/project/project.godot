@@ -17,3 +17,14 @@ config/features=PackedStringArray("4.7")
 [physics]
 
 3d/physics_engine="Jolt Physics"
+
+[shader_globals]
+
+manifold_palette_albedo={
+"type": "sampler2DArray",
+"value": "res://palette/palette_albedo.webp"
+}
+manifold_palette_surface={
+"type": "sampler2DArray",
+"value": "res://palette/palette_surface.webp"
+}

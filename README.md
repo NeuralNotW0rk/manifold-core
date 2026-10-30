@@ -93,6 +93,15 @@ player, a Surface Nets mesh gives Jolt something to collide with and casts
 shadows. Click to capture the mouse, WASD to walk, Space to jump, left click to
 dig, right click to fill, Esc to release the mouse.
 
+The surface is textured from a palette of CC0 materials from
+[ambientCG](https://ambientcg.com), packed into two texture arrays in
+`hosts/godot/project/palette/`. They're committed; to change them, edit the list
+in `hosts/godot/fetch_palette.cmake` (and the layer constants in
+`terrain.gdshader` to match) and run
+`cmake -DGODOT=<Godot console exe> -P hosts/godot/fetch_palette.cmake`.
+ManifoldWorld's `material_view` swaps the materials for debug views of the
+fractal's orbit traps.
+
 ManifoldWorld draws in the editor viewport too. Its `fractal` property makes
 the world a fractal instead of the planet: a ManifoldFractal resource with
 `head`, `loop` and `tail` lists of ManifoldFold steps, plus `iterations` and
@@ -218,4 +227,8 @@ for an engine-agnostic core, with an engine spike added before ML.
    morphing across bands ✓; detail by distance (iterations stop at a pixel's or a
    cell's size, blending levels) ✓; ambient occlusion ✓; cave lighting
    (sun shadows, enclosure from ray steps, a viewer-carried fill) ✓
-6. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk
+6. Materials: orbit traps from the fractal's folds (`sdeFractalTrap`, defined
+   anywhere in space) ✓; a palette of CC0 PBR materials, triplanar, height-blended
+   and chosen by slope, height and enclosure ✓; how the fractal's surfaces
+   choose materials is still open
+7. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

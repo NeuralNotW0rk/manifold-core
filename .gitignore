@@ -1,6 +1,7 @@
 build/
 build-shared/
 build-godot/
+build-palette/
 out/
 .vs/
 *.user
