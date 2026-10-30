@@ -694,20 +694,44 @@ float sde_sun(vec3 p, vec3 dir, float detail, float softness)
     cell.exit = -1.0;
     float lit = 1.0;
     float s = 0.0;
+    // Over-relaxed as the view ray is (see relax and fragment).
+    float omega = relax;
+    float last = 0.0;
+    float stride = 0.0;
     for (int i = 0; i < 96; i++) {
         float world;
+        float from = s;
         if (cells)
             world = ray_cell_step(planet, fractal, p, dir, max(detail, 0.002 * s), 0.0005 * s + 0.005, s, cell);
         else
             world = sdeWorld(planet, fractal, p + dir * s, max(detail, 0.002 * s));
+        if (s != from)
+            stride = 0.0;
         vec3 q = p + dir * s;
         float d = sdeApplyCarveGrid(world, q, grid);
+        if (omega > 1.0 && abs(d) + last < stride) {
+            s -= stride - last;
+            stride = 0.0;
+            omega = 1.0;
+            cell.exit = -1.0;
+            continue;
+        }
         if (d < 0.0005 * s + 0.005)
             return 0.0;
-        float ground = sdePlanet(planet, q);
-        if (abs(world - ground) <= 0.001 * abs(ground) + 0.001)
-            lit = min(lit, softness * d / max(s, 0.01));
-        s += d;
+        // Only a near miss that would darken the edge needs the planet's
+        // distance, to know it was the planet's.
+        float edge = softness * d / max(s, 0.01);
+        if (edge < lit) {
+            float ground = fractal.stepCount == 0u ? world : sdePlanet(planet, q);
+            if (abs(world - ground) <= 0.001 * abs(ground) + 0.001)
+                lit = edge;
+        }
+        last = d;
+        stride = d * omega;
+        if (s + stride >= max_distance || (cell.exit > 0.0 && s + stride > cell.exit))
+            stride = d;
+        s += stride;
+        omega = relax;
         if (s > max_distance)
             return clamp(lit, 0.0, 1.0);
     }
