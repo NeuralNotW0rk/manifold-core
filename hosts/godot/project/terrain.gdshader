@@ -86,7 +86,10 @@ const int kLayerGrass = 4;
 const int kLayerMoss = 5;
 const int kLayerSand = 6;
 const int kLayerSnow = 7;
-const int kLayers = 8;
+const int kLayerDarkRock = 8;
+const int kLayerTanRock = 9;
+const int kLayerPaleRock = 10;
+const int kLayers = 11;
 // Metres per repeat of a material's texture. Far off, where repeats would
 // line up into a grid, it crossfades to palette_tile_far.
 uniform float palette_tile = 3.0;
@@ -97,9 +100,16 @@ uniform float palette_tile_far = 17.0;
 uniform float palette_height_blend = 0.5;
 uniform float palette_normal_strength = 1.0;
 
-// The fractal's surfaces are one rock (a palette layer), whatever their slope;
-// the planet's terrain keeps the rules in terrain_weights.
-uniform int fractal_rock = 0;
+// The fractal's surfaces are bare rock in strata, whatever their slope (the
+// planet's terrain keeps the rules in terrain_weights): bands of the orbit
+// trap's distance to the nearest fold plane (see sde_fractal.h), so layers run
+// alongside the scratches below. The rocks run dark to pale (kLayerDarkRock,
+// kLayerRock, kLayerTanRock, kLayerStrata, kLayerPaleRock): darkest along the
+// scratches, paling band by band away from them and back, so neighbouring
+// layers are always similar rocks.
+const int kStrataRocks[5] = int[5](8, 0, 9, 1, 10);
+// A band's thickness, in fractal units of the trap's distance.
+uniform float strata_band = 0.05;
 // Scratches: the fractal's orbit traps (see sde_fractal.h) cut fine grooves
 // into its rock where the folded point passed near a fold plane, at every
 // pass's scale. They're lighting only: walls tilt the normal, floors are
@@ -269,20 +279,18 @@ float groove_trap(vec3 p, float detail)
     return min(trap.axes.x, min(trap.axes.y, trap.axes.z));
 }
 
-// Cuts the scratches at p into normal (the surface's, with its bumps) and
-// shades their floors, by amount (0 to 1). A groove is flat-floored to 60%
+// Cuts the scratches at p, where the trap's distance is c (groove_trap), into
+// normal (the surface's, with its bumps) and shades their floors, by amount
+// (0 to 1). A groove is flat-floored to 60%
 // of its half-width, then its walls rise to the rock around it; they're as
 // deep as they are wide, so grooves look alike at every scale, and the
 // trap's change across the surface (over step metres) says which way the
 // walls face.
-void trap_grooves(vec3 p, float detail, float step_, float amount, inout vec3 normal, inout vec3 albedo,
-                  inout float occlusion)
+void trap_grooves(vec3 p, float c, float detail, float step_, float amount, inout vec3 normal,
+                  inout vec3 albedo, inout float occlusion)
 {
     float w = trap_groove_width;
-    if (amount <= 0.0)
-        return;
-    float c = groove_trap(p, detail);
-    if (c >= w)
+    if (amount <= 0.0 || c >= w)
         return; // out on the rock
     vec3 t1 = normalize(cross(normal, abs(normal.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
     vec3 t2 = cross(normal, t1);
@@ -298,14 +306,30 @@ void trap_grooves(vec3 p, float detail, float step_, float amount, inout vec3 no
 }
 
 // Moves a share k of the weights onto one layer.
-void take_share(inout vec4 w0, inout vec4 w1, int layer, float k)
+void take_share(inout vec4 w0, inout vec4 w1, inout vec4 w2, int layer, float k)
 {
     w0 *= 1.0 - k;
     w1 *= 1.0 - k;
+    w2 *= 1.0 - k;
     if (layer < 4)
         w0[layer] += k;
-    else
+    else if (layer < 8)
         w1[layer - 4] += k;
+    else
+        w2[layer - 8] += k;
+}
+
+// Moves a share own of the weights onto the strata at trap distance c: down
+// the rocks and back up, a band each, blending into the next rock over the
+// middle of each band.
+void strata_weights(float c, float own, inout vec4 w0, inout vec4 w1, inout vec4 w2)
+{
+    float x = mod(c / strata_band, 8.0);
+    float q = 4.0 - abs(x - 4.0); // 0 to 4 and back
+    int i = min(int(q), 3);
+    float f = smoothstep(0.25, 0.75, q - float(i));
+    take_share(w0, w1, w2, kStrataRocks[i], own);
+    take_share(w0, w1, w2, kStrataRocks[i + 1], own * f);
 }
 
 // Each layer's share of the terrain at p, summing to 1, from how the surface
@@ -313,7 +337,8 @@ void take_share(inout vec4 w0, inout vec4 w1, int layer, float k)
 // planet's amplitudes above its radius: 0 to 1 is the terrain's range, and
 // below 0 is underground, inside a fractal) and how open the space above it
 // is (0 to 1). Noise moves every boundary so none follows a contour.
-void terrain_weights(vec3 p, vec3 n, vec3 up, float height, float open, out vec4 w0, out vec4 w1)
+void terrain_weights(vec3 p, vec3 n, vec3 up, float height, float open, out vec4 w0, out vec4 w1,
+                     out vec4 w2)
 {
     vec3 broad = sdeRegionNoise(p * (1.0 / 41.0), 81u);
     vec3 fine = sdeRegionNoise(p * (1.0 / 5.3), 151u);
@@ -332,15 +357,16 @@ void terrain_weights(vec3 p, vec3 n, vec3 up, float height, float open, out vec4
     float under = smoothstep(0.1, 0.4, -height + (broad.z - 0.5) * 0.1);
     w0 = vec4(cliff * (1.0 - strata), cliff * strata, ledge + flat_ * under, (flat_ - grass) * (1.0 - under));
     w1 = vec4(grass * (1.0 - under), 0.0, 0.0, 0.0);
+    w2 = vec4(0.0);
 
     float low = 1.0 - smoothstep(0.06, 0.16, height + (broad.x - 0.5) * 0.08);
-    take_share(w0, w1, kLayerSand, low * (1.0 - cliff) * (1.0 - under));
+    take_share(w0, w1, w2, kLayerSand, low * (1.0 - cliff) * (1.0 - under));
     // Distance estimates run under the true distance, so even open ground
     // reads only about 0.3 to 0.5 open.
     float shut = 1.0 - smoothstep(0.15, 0.3, open + (fine.z - 0.5) * 0.1);
-    take_share(w0, w1, kLayerMoss, shut * smoothstep(0.1, 0.4, f));
+    take_share(w0, w1, w2, kLayerMoss, shut * smoothstep(0.1, 0.4, f));
     float snow = smoothstep(0.55, 0.7, height + (broad.z - 0.5) * 0.1) * smoothstep(0.6, 0.8, f);
-    take_share(w0, w1, kLayerSnow, snow);
+    take_share(w0, w1, w2, kLayerSnow, snow);
 }
 
 // Where and how to sample the palette at a hit: triplanar, each axis's
@@ -365,17 +391,16 @@ struct PaletteHit
 
 // Planes and their uv follow Ben Golus's triplanar normal mapping, mirrored
 // on the negative sides so textures read the same way round on all six.
-// shape is the surface's normal without its finest bumps, which picks the
-// planes so they don't flip bump by bump; n, with them, is what the texture's
-// normals bend. dpdx and dpdy are the hit's change per pixel across and down
-// the screen;
-// tile is metres per repeat.
-PaletteHit palette_hit(vec3 p, vec3 n, vec3 shape, vec3 dpdx, vec3 dpdy, float tile)
+// The planes follow the surface's own normal n, bumps and all: a smoother
+// normal would project onto planes the bumps turn edge-on to, stretching the
+// texture down them. dpdx and dpdy are the hit's change per pixel across and
+// down the screen; tile is metres per repeat.
+PaletteHit palette_hit(vec3 p, vec3 n, vec3 dpdx, vec3 dpdy, float tile)
 {
     PaletteHit h;
-    vec3 b = pow(abs(shape), vec3(4.0));
+    vec3 b = pow(abs(n), vec3(4.0));
     h.blend = b / (b.x + b.y + b.z);
-    h.axis_sign = vec3(shape.x < 0.0 ? -1.0 : 1.0, shape.y < 0.0 ? -1.0 : 1.0, shape.z < 0.0 ? -1.0 : 1.0);
+    h.axis_sign = vec3(n.x < 0.0 ? -1.0 : 1.0, n.y < 0.0 ? -1.0 : 1.0, n.z < 0.0 ? -1.0 : 1.0);
     h.n = n;
     vec3 q = p / tile;
     vec3 qx = dpdx / tile;
@@ -474,13 +499,14 @@ void palette_layer_lod(PaletteHit near_, PaletteHit far_, float far, int layer, 
     }
 }
 
-// The palette mixed by layer weights w0 (layers 0 to 3) and w1 (4 to 7).
+// The palette mixed by layer weights w0 (layers 0 to 3), w1 (4 to 7) and w2
+// (8 to 11).
 // Each layer scores its weight plus its height, so where two meet, the one
 // standing higher at that texel wins, as sand fills the cracks between
 // stones, rather than the two fading through each other. near_ and far_ are
 // the hit at palette_tile and palette_tile_far.
-void palette_mix(PaletteHit near_, PaletteHit far_, vec4 w0, vec4 w1, out vec3 albedo, out float roughness,
-                 out float occlusion, out vec3 normal)
+void palette_mix(PaletteHit near_, PaletteHit far_, vec4 w0, vec4 w1, vec4 w2, out vec3 albedo,
+                 out float roughness, out float occlusion, out vec3 normal)
 {
     vec4 albedos[kLayers];
     vec4 surfaces[kLayers];
@@ -490,7 +516,7 @@ void palette_mix(PaletteHit near_, PaletteHit far_, vec4 w0, vec4 w1, out vec3 a
     float far = smoothstep(0.01, 0.04, near_.spread);
     float top = -1.0e20;
     for (int i = 0; i < kLayers; i++) {
-        float w = i < 4 ? w0[i] : w1[i - 4];
+        float w = i < 4 ? w0[i] : (i < 8 ? w1[i - 4] : w2[i - 8]);
         scores[i] = -1.0e20;
         if (w < 0.02)
             continue;
@@ -617,9 +643,9 @@ void fragment()
 
     vec3 p = ro + rd * t;
     vec3 n = sde_normal(p, 0.001 * t + 0.01, footprint * t);
-    // The shape's orientation a few metres across, for choosing and
-    // projecting materials: per pixel, every bump of a fractal would flip
-    // the slope and switch material.
+    // The shape's orientation a few metres across, for choosing materials:
+    // per pixel, every bump of a fractal would flip the slope and switch
+    // material.
     float shape_scale = max(4.0, 0.03 * t);
     vec3 shape = sde_normal(p, shape_scale, shape_scale);
     // Near occlusion shades crevices; openness and the ray's steps say how
@@ -637,9 +663,14 @@ void fragment()
     float height = (length(p - planet_center) - planet_radius) / max(planet_amplitude, 1.0);
     vec4 w0;
     vec4 w1;
-    terrain_weights(p, shape, up, height, open, w0, w1);
+    vec4 w2;
+    terrain_weights(p, shape, up, height, open, w0, w1, w2);
     float fractal_own = fractal_share(p, footprint * t);
-    take_share(w0, w1, fractal_rock, fractal_own);
+    float trap_c = 1.0e20;
+    if (fractal_own > 0.0) {
+        trap_c = groove_trap(p, footprint * t);
+        strata_weights(trap_c, fractal_own, w0, w1, w2);
+    }
     // The hit's change per pixel, for mip levels. Across a silhouette it
     // jumps to the far surface, so it's held to what a surface this steep
     // to the ray could stretch a pixel to, and a little over.
@@ -653,12 +684,12 @@ void fragment()
     float roughness;
     float occlusion;
     vec3 bumped;
-    PaletteHit near_ = palette_hit(p, n, shape, dpdx, dpdy, palette_tile);
-    PaletteHit far_ = palette_hit(p, n, shape, dpdx, dpdy, palette_tile_far);
-    palette_mix(near_, far_, w0, w1, albedo, roughness, occlusion, bumped);
+    PaletteHit near_ = palette_hit(p, n, dpdx, dpdy, palette_tile);
+    PaletteHit far_ = palette_hit(p, n, dpdx, dpdy, palette_tile_far);
+    palette_mix(near_, far_, w0, w1, w2, albedo, roughness, occlusion, bumped);
     // Broad light and dark patches, so repeats don't line up into a grid.
     albedo *= mix(0.8, 1.1, sdeRegionNoise(p * (1.0 / 23.0), 233u).x);
-    trap_grooves(p, footprint * t, max(pixel, 0.005), trap_strength * fractal_own, bumped, albedo, occlusion);
+    trap_grooves(p, trap_c, footprint * t, max(pixel, 0.005), trap_strength * fractal_own, bumped, albedo, occlusion);
     if (material_view != 0) {
         albedo = trap_view(p, footprint * t);
         roughness = 0.9;

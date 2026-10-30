@@ -17,6 +17,9 @@ set(materials
   Moss002   # 5 moss
   Ground054 # 6 sand
   Snow006   # 7 snow
+  Rock031   # 8 dark rock (fractal strata)
+  Rock039   # 9 tan rock (fractal strata)
+  Rock044   # 10 pale rock (fractal strata)
 )
 if(NOT GODOT)
   set(GODOT $ENV{GODOT})
