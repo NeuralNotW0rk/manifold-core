@@ -230,5 +230,6 @@ for an engine-agnostic core, with an engine spike added before ML.
 6. Materials: orbit traps from the fractal's folds (`sdeFractalTrap`, defined
    anywhere in space) ✓; a palette of CC0 PBR materials, triplanar, height-blended
    and chosen on the planet's terrain by slope, height and enclosure ✓; the
-   fractal's surfaces one solid rock, its geometry giving the detail ✓
+   fractal's surfaces one solid rock, scratched where the orbit traps pass near
+   fold planes ✓
 7. ML: ONNX Runtime in Manifold producing heightmap and erosion textures per chunk

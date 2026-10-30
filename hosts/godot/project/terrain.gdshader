@@ -100,6 +100,17 @@ uniform float palette_normal_strength = 1.0;
 // The fractal's surfaces are one rock (a palette layer), whatever their slope;
 // the planet's terrain keeps the rules in terrain_weights.
 uniform int fractal_rock = 0;
+// Scratches: the fractal's orbit traps (see sde_fractal.h) cut fine grooves
+// into its rock where the folded point passed near a fold plane, at every
+// pass's scale. They're lighting only: walls tilt the normal, floors are
+// shaded. trap_strength 0 turns them off.
+uniform float trap_strength = 1.0;
+// Half a groove's width, in fractal units: each pass's grooves are this over
+// its scale, so finer passes cut finer grooves. Surfaces lying along a fold
+// plane read as one wide groove floor, so keep it small.
+uniform float trap_groove_width = 0.03;
+// How far groove walls lean toward the channel: 1 is 45 degrees.
+uniform float trap_groove_tilt = 1.2;
 
 // The hit, for light().
 varying vec3 hit_world;
@@ -251,6 +262,40 @@ float fractal_share(vec3 p, float detail)
     return clamp(0.5 + 0.5 * (abs(dp) - abs(df)) / max(f.blend, 1.0), 0.0, 1.0);
 }
 
+// The trap's distance to the nearest fold plane at p, in fractal units.
+float groove_trap(vec3 p, float detail)
+{
+    SdeOrbitTrap trap = sdeWorldTrap(world_planet(), world_fractal(), p, detail);
+    return min(trap.axes.x, min(trap.axes.y, trap.axes.z));
+}
+
+// Cuts the scratches at p into normal (the surface's, with its bumps) and
+// shades their floors, by amount (0 to 1). A groove is flat-floored to 60%
+// of its half-width, then its walls rise to the rock around it; they're as
+// deep as they are wide, so grooves look alike at every scale, and the
+// trap's change across the surface (over step metres) says which way the
+// walls face.
+void trap_grooves(vec3 p, float detail, float step_, float amount, inout vec3 normal, inout vec3 albedo,
+                  inout float occlusion)
+{
+    float w = trap_groove_width;
+    if (amount <= 0.0)
+        return;
+    float c = groove_trap(p, detail);
+    if (c >= w)
+        return; // out on the rock
+    vec3 t1 = normalize(cross(normal, abs(normal.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+    vec3 t2 = cross(normal, t1);
+    vec3 outward = t1 * (groove_trap(p + t1 * step_, detail) - c) + t2 * (groove_trap(p + t2 * step_, detail) - c);
+    float x = clamp((c - 0.6 * w) / (0.4 * w), 0.0, 1.0); // 0 on the floor, 1 at the rim
+    float wall = 4.0 * x * (1.0 - x);
+    float len = length(outward);
+    if (len > 0.0)
+        normal = normalize(normal - outward / len * wall * trap_groove_tilt * amount);
+    float floor_ = (1.0 - x * x * (3.0 - 2.0 * x)) * amount;
+    albedo *= mix(1.0, 0.75, floor_);
+    occlusion *= mix(1.0, 0.5, floor_);
+}
 
 // Moves a share k of the weights onto one layer.
 void take_share(inout vec4 w0, inout vec4 w1, int layer, float k)
@@ -613,6 +658,7 @@ void fragment()
     palette_mix(near_, far_, w0, w1, albedo, roughness, occlusion, bumped);
     // Broad light and dark patches, so repeats don't line up into a grid.
     albedo *= mix(0.8, 1.1, sdeRegionNoise(p * (1.0 / 23.0), 233u).x);
+    trap_grooves(p, footprint * t, max(pixel, 0.005), trap_strength * fractal_own, bumped, albedo, occlusion);
     if (material_view != 0) {
         albedo = trap_view(p, footprint * t);
         roughness = 0.9;
