@@ -5,7 +5,14 @@
 // headers into shared/ as .gdshaderinc. Godot's language spells a few things
 // differently, which the defines below bridge. ManifoldWorld sets the uniforms.
 shader_type spatial;
-render_mode cull_disabled;
+// Opaque materials that write DEPTH run twice in Forward+: once for the depth
+// prepass, then again for colour, kept only where the depths agree. The two
+// compile apart (and differently again while Godot's ubershader stands in for
+// a pipeline still compiling), so a hair's difference in the march dropped
+// about half the pixels at once, showing the sky through as black noise.
+// Drawn as transparent (ALPHA, below), it skips the prepass and still writes
+// depth, so the march runs once.
+render_mode cull_disabled, depth_draw_always;
 
 #define SDE_FN
 #define SDE_CONST const
@@ -699,6 +706,9 @@ void fragment()
     LIGHT_VERTEX = view_hit.xyz;
     vec4 clip = PROJECTION_MATRIX * view_hit;
     DEPTH = clip.z / clip.w;
+    // Fully opaque, but drawn as transparent (see render_mode) so the march
+    // runs once per pixel.
+    ALPHA = 1.0;
 }
 
 // Diffuse only (the terrain is rough), with sunlight shadowed by the field.
