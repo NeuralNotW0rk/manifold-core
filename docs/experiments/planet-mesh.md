@@ -80,3 +80,44 @@ features on top), this roughly halves the frame. Next steps, in order of what
 they decide: carved patches through Surface Nets; the patch quadtree in C++
 (or in Manifold, as chunk data for every host); then which combine modes the
 single giant fractal actually needs.
+
+## Follow-up: a fractal cutting the planet (intersect)
+
+Caves come from intersecting the planet with the fractal, which only takes rock
+away. So wherever the world's distance at a mesh point is still the planet's,
+the mesh is the surface and needs no march; elsewhere a pixel would march from
+the mesh point into the cave. `--cut-view 1` colours mesh pixels by that test
+(the test uses the raymarcher's fractal-specialised shader); `--cut-view 2`
+shades normally but runs it, to time it.
+
+Share of ground pixels that would march, intersect, blend 0, from 10 m above
+the highest peaks looking at the horizon (low) and from 600 m up looking down
+(high), presets fitted to the planet then zoomed:
+
+| Preset          | 1x (low/high) | 2x          | 4x          |
+|-----------------|---------------|-------------|-------------|
+| Mandelbox       | 100 / 100     | 79 / 32     | 8 / 4       |
+| Menger          | 100 / 100     | 100 / 89    | 100 / 100   |
+| Sierpinski      | 100 / 100     | 99 / 100    | 100 / 100   |
+| Mausoleum       | 100 / 100     | 100 / 100   | 100 / 100   |
+| Tree planet     | 100 / 100     | 0 / 0       | 0 / 0       |
+| Snow stadium    | 100 / 100     | 0 / 1       | 0 / 0       |
+| Butterweed      | 100 / 100     | 100 / 91    | 72 / 27     |
+
+- At 1x the planet's surface is the fractal's outer edge, mostly air.
+- Menger, Sierpinski and Mausoleum are holed at every scale down to the pixel.
+- Mandelbox at 4x is the case the hybrid wants: scattered cave mouths in
+  intact ground. Butterweed (connected caves at every depth) keeps a quarter to
+  three quarters of its ground cut.
+
+Blend: with any blend radius every placement reads 100% cut, because inside
+the fractal its estimate runs far under the true distance and the smooth
+intersection sinks the ground by up to blend / 4 nearly everywhere (as
+mf_combine_op warns). Counting only sinks deeper than blend / 4 gives the same
+shares as blend 0 at both 5 m and 20 m (Mandelbox 4x 7.6 / 3.8, Butterweed 4x
+70 / 24, Tree and Snow 2x 0-1). So a blend costs a shallow offset over the
+whole surface, which the mesh would have to follow (the fractal evaluated per
+vertex), not a wider band of marching.
+
+The per-pixel test costs 0.45 ms (Mandelbox 4x), 0.2 ms (Tree 2x) and nothing
+measurable (Butterweed 4x) at 1280x720 native.

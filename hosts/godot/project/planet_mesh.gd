@@ -30,6 +30,10 @@ extends Node3D
 ## well short of the horizon); empty leaves it alone.
 @export var sun_path: NodePath
 @export var sun_shadow_distance := 1500.0
+## terrain.gdshader's cut_view: 1 shows where a cutting fractal would make
+## the mesh march (red), with the raymarcher hidden; 2 times that test.
+## `--cut-view N` sets it.
+@export var cut_view := 0
 
 var _world: Node
 var _grid_mesh: ArrayMesh
@@ -41,6 +45,7 @@ var _amplitude := 0.0
 var _center := Vector3.ZERO
 var _cam := Vector3.ZERO
 var _horizon := 0.0
+var _source: Shader # the raymarch shader _material's was built from
 
 ## Patches drawn last frame, and the time choosing them took.
 var patch_count := 0
@@ -50,11 +55,11 @@ var update_ms := 0.0
 func _ready() -> void:
 	_world = get_node(world_path)
 	_grid_mesh = _build_grid(grid)
-	var code: String = _world.raymarch_material.shader.code
-	var shader := Shader.new()
-	shader.code = code.replace("shader_type spatial;", "shader_type spatial;\n#define PLANET_MESH")
 	_material = ShaderMaterial.new()
-	_material.shader = shader
+	var args := OS.get_cmdline_user_args()
+	var cut_arg := args.find("--cut-view")
+	if cut_arg >= 0 and cut_arg + 1 < args.size():
+		cut_view = int(args[cut_arg + 1])
 	var sun := get_node_or_null(sun_path) as DirectionalLight3D
 	if sun and sun_shadow_distance > 0.0:
 		sun.directional_shadow_max_distance = sun_shadow_distance
@@ -72,6 +77,16 @@ func _process(_delta: float) -> void:
 	var draw := _draw_material()
 	if draw:
 		draw.set_shader_parameter("planet_meshed", enabled)
+		# The raymarcher's shader has the fractal's steps baked in, which the
+		# cut test needs too.
+		if draw.shader != _source:
+			_source = draw.shader
+			var shader := Shader.new()
+			shader.code = _source.code.replace("shader_type spatial;", "shader_type spatial;\n#define PLANET_MESH")
+			_material.shader = shader
+		for c in _world.get_children(true):
+			if c is GeometryInstance3D and c.material_override == draw:
+				c.visible = not (enabled and cut_view == 1)
 	var camera := get_viewport().get_camera_3d()
 	if not enabled or not draw or not camera:
 		return
@@ -79,7 +94,9 @@ func _process(_delta: float) -> void:
 		var value: Variant = draw.get_shader_parameter(u.name)
 		if value != null:
 			_material.set_shader_parameter(u.name, value)
-	_material.set_shader_parameter("fractal_step_count", 0) # the planet alone
+	_material.set_shader_parameter("cut_step_count", draw.get_shader_parameter("fractal_step_count"))
+	_material.set_shader_parameter("fractal_step_count", 0) # shaded as the planet alone
+	_material.set_shader_parameter("cut_view", cut_view)
 	_center = draw.get_shader_parameter("planet_center")
 	_radius = draw.get_shader_parameter("planet_radius")
 	_amplitude = draw.get_shader_parameter("planet_amplitude")

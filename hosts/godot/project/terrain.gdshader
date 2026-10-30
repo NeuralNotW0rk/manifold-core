@@ -110,6 +110,17 @@ uniform float skirt_drop = 0.04;
 // Sunlight shadowed by the field (sde_sun), as the raymarcher does; off,
 // Godot's shadow maps shadow the mesh.
 uniform bool mesh_sdf_shadows = false;
+// Where a fractal cuts the planet (subtract, intersect, blends), the world's
+// surface leaves the mesh's, and a pixel would have to march from the mesh.
+// cut_view 1 shows which: green where the mesh is the surface, red where it
+// isn't. 2 shades as usual but runs the same test, to time it. The test
+// uses the fractal's real steps (cut_step_count): fractal_step_count stays
+// 0 so the shading reads the planet alone.
+uniform int cut_view = 0;
+uniform int cut_step_count = 0;
+// Sinking less than this (metres) doesn't count as cut: with a blend, the
+// ground sinks by up to blend / 4 almost everywhere (see mf_combine_op).
+uniform float cut_tolerance = 0.0;
 varying vec3 mesh_world;
 #else
 // Experiment (planet_mesh.gd): a mesh draws the planet, so the march looks
@@ -810,6 +821,15 @@ void fragment()
     float steps = 0.0;
     vec3 p = mesh_world;
     SdePlanet planet = world_planet();
+    // Cuts only take rock away, so the mesh is the surface wherever the
+    // world's distance there is still the planet's.
+    bool cut = false;
+    if (cut_view != 0) {
+        SdeFractal cutter = world_fractal();
+        cutter.stepCount = uint(cut_step_count);
+        float w = sdeWorld(planet, cutter, p, footprint * t);
+        cut = w > sdePlanet(planet, p) + sdeHitThreshold(t) + cut_tolerance;
+    }
 #else
     vec4 view = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, 1.0, 1.0);
     vec3 rd = normalize((INV_VIEW_MATRIX * vec4(normalize(view.xyz / view.w), 0.0)).xyz);
@@ -956,6 +976,14 @@ void fragment()
     AO_LIGHT_AFFECT = ao_light_affect;
     float fill = cave_fill * enclosed * mix(1.0, near, 0.5) * exp(-t / cave_fill_range);
     EMISSION = albedo * cave_fill_color * fill;
+#ifdef PLANET_MESH
+    if (cut_view == 1) {
+        ALBEDO = vec3(0.0);
+        EMISSION = cut ? vec3(4.0, 0.0, 0.0) : vec3(0.0, 4.0, 0.0);
+    } else if (cut) {
+        ALBEDO *= 0.999; // keeps the test from being compiled out
+    }
+#endif
     hit_world = p;
     hit_normal = n;
     hit_t = t;
