@@ -4,7 +4,14 @@
 // The SDE comes from manifold/shared, included as-is: the build copies the
 // headers into shared/ as .gdshaderinc. Godot's language spells a few things
 // differently, which the defines below bridge. ManifoldWorld sets the uniforms.
+//
+// Experiment (planet_mesh.gd): with PLANET_MESH defined after shader_type,
+// this draws the planet's terrain as rasterised cube-sphere patches instead,
+// shaded by the same material code below.
 shader_type spatial;
+#ifdef PLANET_MESH
+render_mode cull_back;
+#else
 // Opaque materials that write DEPTH run twice in Forward+: once for the depth
 // prepass, then again for colour, kept only where the depths agree. The two
 // compile apart (and differently again while Godot's ubershader stands in for
@@ -13,6 +20,7 @@ shader_type spatial;
 // Drawn as transparent (ALPHA, below), it skips the prepass and still writes
 // depth, so the march runs once.
 render_mode cull_disabled, depth_draw_always;
+#endif
 
 #define SDE_FN
 #define SDE_CONST const
@@ -91,6 +99,24 @@ uniform vec3 cave_fill_color : source_color = vec3(1.0, 0.92, 0.8);
 // 0 draws materials; 1 to 3 show the fractal's orbit traps (see trap_view).
 // ManifoldWorld.material_view sets it.
 uniform int material_view = 0;
+
+#ifdef PLANET_MESH
+// A patch of one cube face: its corner (u0, v0) and size in face coordinates
+// (-1 to 1), and the face (0 to 5: +x, -x, +y, -y, +z, -z).
+instance uniform vec4 patch_rect;
+// How far skirts hang below a patch's edges, per metre of patch, to hide
+// cracks where a patch meets a coarser one.
+uniform float skirt_drop = 0.04;
+// Sunlight shadowed by the field (sde_sun), as the raymarcher does; off,
+// Godot's shadow maps shadow the mesh.
+uniform bool mesh_sdf_shadows = false;
+varying vec3 mesh_world;
+#else
+// Experiment (planet_mesh.gd): a mesh draws the planet, so the march looks
+// for the fractal alone, and only nearer than what's already drawn.
+uniform bool planet_meshed = false;
+uniform sampler2D scene_depth : hint_depth_texture, filter_nearest;
+#endif
 
 // The material palette, one material per layer: hosts/godot/fetch_palette.cmake
 // builds it, and project.godot's shader globals point here.
@@ -738,22 +764,67 @@ float sde_sun(vec3 p, vec3 dir, float detail, float softness)
     return 0.0;
 }
 
+#ifdef PLANET_MESH
+// The patch grid (planet_mesh.gd) spans x and z from 0 to 1; y is 0 on the
+// patch and 1 on its skirt. Its node sits at the origin, unrotated, so model
+// space is world space.
+void vertex()
+{
+    vec2 c = patch_rect.xy + clamp(VERTEX.xz, 0.0, 1.0) * patch_rect.z;
+    // Tangent warp: cells come out nearly equal in size across the face.
+    vec2 a = tan(c * (PI / 4.0));
+    int face = int(patch_rect.w + 0.5);
+    float s = (face % 2 == 0) ? 1.0 : -1.0;
+    vec3 cube;
+    if (face < 2)
+        cube = vec3(s, a.y, -s * a.x);
+    else if (face < 4)
+        cube = vec3(a.x, s, -s * a.y);
+    else
+        cube = vec3(s * a.x, a.y, s);
+    vec3 dir = normalize(cube);
+    float h = sdePlanetHeight(world_planet(), dir);
+    float drop = VERTEX.y * skirt_drop * patch_rect.z * planet_radius;
+    VERTEX = planet_center + dir * (planet_radius + h - drop);
+    NORMAL = dir;
+    mesh_world = VERTEX;
+}
+#else
 void vertex()
 {
     // The 2x2 quad covers the screen whatever the camera does.
     POSITION = vec4(VERTEX.xy, 1.0, 1.0);
 }
+#endif
 
 void fragment()
 {
     vec3 ro = CAMERA_POSITION_WORLD;
-    vec4 view = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, 1.0, 1.0);
-    vec3 rd = normalize((INV_VIEW_MATRIX * vec4(normalize(view.xyz / view.w), 0.0)).xyz);
-
     // A pixel's footprint per metre along the ray, so detail is a pixel's
     // width wherever the ray is.
     // (Godot flips y for Vulkan, so the matrix entry is negative.)
     float footprint = detail_pixels * 2.0 / (abs(PROJECTION_MATRIX[1][1]) * VIEWPORT_SIZE.y);
+#ifdef PLANET_MESH
+    float t = length(mesh_world - ro);
+    vec3 rd = (mesh_world - ro) / t;
+    float steps = 0.0;
+    vec3 p = mesh_world;
+    SdePlanet planet = world_planet();
+#else
+    vec4 view = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, 1.0, 1.0);
+    vec3 rd = normalize((INV_VIEW_MATRIX * vec4(normalize(view.xyz / view.w), 0.0)).xyz);
+    // With the planet meshed, rays end at what's drawn, and without a
+    // fractal there's nothing left to march.
+    float t_end = max_distance;
+    if (planet_meshed) {
+        if (fractal_step_count == 0)
+            discard;
+        float depth = texture(scene_depth, SCREEN_UV).r;
+        if (depth > 0.0) { // 0 is the sky (reversed z)
+            vec4 drawn = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
+            t_end = min(t_end, length(drawn.xyz / drawn.w));
+        }
+    }
     float t = 0.0;
     bool hit = false;
     // Steps the ray took, counting a relaxed step as the steps it stands in
@@ -765,7 +836,8 @@ void fragment()
     SdeFractal fractal = world_fractal();
     SdeCarveGrid grid = carve_grid();
     SdeWorldWalk walk = sdeWorldWalkStart();
-    bool cells = ray_cells_on(fractal);
+    bool cells = ray_cells_on(fractal) && !planet_meshed;
+    SdeFractalFrame frame = sdeFractalFrame(fractal);
     RayCell cell;
     cell.exit = -1.0;
     // Over-relaxed steps (see relax): the last point's distance and the
@@ -773,10 +845,12 @@ void fragment()
     float omega = relax;
     float last = 0.0;
     float stride = 0.0;
-    for (int i = 0; i < max_steps && t < max_distance; i++) {
+    for (int i = 0; i < max_steps && t < t_end; i++) {
         float world;
         float from = t;
-        if (cells) {
+        if (planet_meshed) {
+            world = sdeFractalIn(fractal, frame, ro + rd * t, footprint * t);
+        } else if (cells) {
             world = ray_cell_step(planet, fractal, ro, rd, footprint * t, sdeHitThreshold(t), t, cell);
         } else {
             walk = sdeWorldWalk(planet, fractal, ro + rd * t, footprint * t, walk);
@@ -806,7 +880,7 @@ void fragment()
         // Unrelaxed where the next point couldn't check the step: past
         // max_distance the ray ends, and past a cell's wall the next cell's
         // distance says nothing about this one's rock.
-        if (t + stride >= max_distance || (cell.exit > 0.0 && t + stride > cell.exit))
+        if (t + stride >= t_end || (cell.exit > 0.0 && t + stride > cell.exit))
             stride = d;
         t += stride;
         steps += omega;
@@ -814,10 +888,11 @@ void fragment()
     }
     // Rays that run out of steps are grazing a ridge; count them as hits like
     // the native host does, to avoid sky-coloured cracks along silhouettes.
-    if (!hit && t >= max_distance)
+    if (!hit && t >= t_end)
         discard;
 
     vec3 p = ro + rd * t;
+#endif
     vec3 n = sde_normal(p, 0.001 * t + 0.01, footprint * t);
     // The shape's orientation a few metres across, for choosing materials:
     // per pixel, every bump of a fractal would flip the slope and switch
@@ -886,6 +961,7 @@ void fragment()
     hit_t = t;
     hit_detail = footprint * t;
     NORMAL = normalize((VIEW_MATRIX * vec4(bumped, 0.0)).xyz);
+#ifndef PLANET_MESH
     // Godot lights (and shadows) a fragment at VERTEX, which here is the quad
     // in front of the camera; LIGHT_VERTEX moves that to the raymarched hit.
     vec4 view_hit = VIEW_MATRIX * vec4(p, 1.0);
@@ -895,6 +971,7 @@ void fragment()
     // Fully opaque, but drawn as transparent (see render_mode) so the march
     // runs once per pixel.
     ALPHA = 1.0;
+#endif
 }
 
 // Diffuse only (the terrain is rough), with sunlight shadowed by the field.
@@ -902,7 +979,12 @@ void fragment()
 void light()
 {
     float shadow = 1.0;
-    if (LIGHT_IS_DIRECTIONAL && sun_shadows > 0.0 && dot(NORMAL, LIGHT) > 0.0) {
+#ifdef PLANET_MESH
+    bool sdf_shadows = mesh_sdf_shadows;
+#else
+    bool sdf_shadows = true;
+#endif
+    if (sdf_shadows && LIGHT_IS_DIRECTIONAL && sun_shadows > 0.0 && dot(NORMAL, LIGHT) > 0.0) {
         vec3 dir = normalize((INV_VIEW_MATRIX * vec4(LIGHT, 0.0)).xyz);
         vec3 start = hit_world + hit_normal * (0.002 * hit_t + 0.02);
         shadow = mix(1.0, sde_sun(start, dir, hit_detail, shadow_softness), sun_shadows);

@@ -18,6 +18,9 @@ extends CharacterBody3D
 ##
 ## P prints the camera's place and heading as `--camera x,y,z,dx,dy,dz` and
 ## copies it to the clipboard; start with it to fly from exactly that view.
+##
+## Experiment: `--planet-mesh` rasterises the planet's terrain (PlanetMesh);
+## M toggles it.
 
 @export var world_path: NodePath
 @export var walk_speed := 6.0
@@ -38,6 +41,7 @@ var _mound_from := Vector3.ZERO
 var _mound_before := 0.0
 var _flying := false
 var _spawned := false
+var _planet_mesh: Node3D
 
 
 func _ready() -> void:
@@ -63,6 +67,13 @@ func _ready() -> void:
 		_spawn()
 	if not _selftest:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_planet_mesh = preload("res://planet_mesh.gd").new()
+	_planet_mesh.enabled = "--planet-mesh" in args
+	_planet_mesh.world_path = world.get_path()
+	var sun := get_node_or_null("../Sun")
+	if sun:
+		_planet_mesh.sun_path = sun.get_path()
+	get_parent().add_child.call_deferred(_planet_mesh)
 	# FSR2 and TAA keep each pixel's history, which the raymarcher's surface
 	# needs readying for (see RaymarchMotion).
 	var viewport := get_viewport()
@@ -130,6 +141,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		velocity = Vector3.ZERO
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_P:
 		_print_camera()
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_M:
+		_planet_mesh.enabled = not _planet_mesh.enabled
+		print("planet mesh ", "on" if _planet_mesh.enabled else "off")
 
 
 func _physics_process(delta: float) -> void:
