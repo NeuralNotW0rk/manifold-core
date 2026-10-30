@@ -15,6 +15,9 @@ extends CharacterBody3D
 ## With a fractal, `--combine N` sets how it meets the planet (3, intersect,
 ## makes its air caves inside the planet; see ManifoldFractal.combine) and
 ## `--zoom X` scales it about the planet's centre.
+##
+## P prints the camera's place and heading as `--camera x,y,z,dx,dy,dz` and
+## copies it to the clipboard; start with it to fly from exactly that view.
 
 @export var world_path: NodePath
 @export var walk_speed := 6.0
@@ -63,11 +66,40 @@ func _ready() -> void:
 
 
 func _spawn() -> void:
-	# Just off the axis, which fractals often only graze.
-	var ground: Vector3 = world.surface_point(Vector3(0.05, 1.0, 0.03))
-	global_position = ground + world.up_at(ground) * 2.0
+	var args := OS.get_cmdline_user_args()
+	var camera_arg := args.find("--camera")
+	if camera_arg >= 0 and camera_arg + 1 < args.size():
+		var v := args[camera_arg + 1].split_floats(",")
+		_place_camera(Vector3(v[0], v[1], v[2]), Vector3(v[3], v[4], v[5]))
+	else:
+		# Just off the axis, which fractals often only graze.
+		var ground: Vector3 = world.surface_point(Vector3(0.05, 1.0, 0.03))
+		global_position = ground + world.up_at(ground) * 2.0
 	world.update_region(global_position)
 	_spawned = true
+
+
+# Puts the camera at `at` looking along `look`, flying so it stays there.
+func _place_camera(at: Vector3, look: Vector3) -> void:
+	var up: Vector3 = world.up_at(at)
+	look = look.normalized()
+	var forward := look - up * look.dot(up)
+	if forward.length_squared() < 1e-6:
+		forward = up.cross(Vector3.RIGHT if absf(up.x) < 0.9 else Vector3.FORWARD)
+	global_basis = Basis.looking_at(forward.normalized(), up)
+	global_position = at - up * camera.position.y
+	camera.rotation = Vector3(asin(clampf(look.dot(up), -1.0, 1.0)), 0.0, 0.0)
+	_flying = true
+	$Shape.disabled = true
+
+
+# Prints the camera's place and heading as a --camera argument, and copies it.
+func _print_camera() -> void:
+	var at := camera.global_position
+	var look := -camera.global_basis.z
+	var text := "--camera %.3f,%.3f,%.3f,%.5f,%.5f,%.5f" % [at.x, at.y, at.z, look.x, look.y, look.z]
+	print("CAMERA %s (window %s)" % [text, get_viewport().get_visible_rect().size])
+	DisplayServer.clipboard_set(text)
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -87,6 +119,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		_flying = not _flying
 		$Shape.disabled = _flying
 		velocity = Vector3.ZERO
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_P:
+		_print_camera()
 
 
 func _physics_process(delta: float) -> void:
