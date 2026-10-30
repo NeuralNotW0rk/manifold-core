@@ -40,7 +40,12 @@ uniform int carve_listed_count;
 uniform vec3 carve_add_min = vec3(1.0);
 uniform vec3 carve_add_max = vec3(-1.0);
 
-uniform int max_steps = 256;
+// Rays grazing a long flat top crawl along it a few metres a step (fewer
+// still on a fractal's low estimates, or in a region's band), and a ray out
+// of steps counts as a hit where it stopped: with too few, far tops bulge up
+// out of the horizon when seen from low down. Only rays that need the steps
+// take them, so a high budget costs little.
+uniform int max_steps = 1024;
 uniform float max_distance = 20000.0;
 // Fractal features smaller than this many pixels are left out (see
 // sde_fractal.h), which keeps them from sparkling and saves iterations far
