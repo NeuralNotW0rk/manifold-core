@@ -314,7 +314,7 @@ constexpr RegionProperty kRegionProperties[] = {
      &mf_region_params::size, nullptr},
     {"region_fraction", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "0,1,0.01", &mf_region_params::fraction,
      nullptr},
-    {"region_transition", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "1,1000,1,or_greater,suffix:m",
+    {"region_transition", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "0,1000,1,or_greater,suffix:m",
      &mf_region_params::transition, nullptr},
     {"region_seed", Variant::INT, godot::PROPERTY_HINT_NONE, "", nullptr, &mf_region_params::seed},
     {"region_jitter", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "0,0.45,0.01", &mf_region_params::jitter,

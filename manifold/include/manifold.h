@@ -156,7 +156,9 @@ typedef enum mf_region_anchor {
  * a band at least `transition` metres wide around each border, the world
  * morphs from one region to the next; inside a band the distance estimate is
  * scaled down to stay safe, which costs raymarching and mesh-skipping speed
- * there. Zero-initialised, regions are off; see mf_default_region_params.
+ * there. A transition of 0 makes borders sharp instead: each region's world
+ * ends in a wall at its border, with no band, so no step pays for one.
+ * Zero-initialised, regions are off; see mf_default_region_params.
  *
  * Each point searches the 27 grid cells around it, which is exact only if
  * bands stay narrow next to the cells: transition * (1 + 11.25 * warp /
@@ -167,7 +169,7 @@ typedef struct mf_region_params {
     uint32_t enabled;  /* 0: the fractal everywhere, placed once */
     float size;        /* metres between grid sites, roughly a region's width; > 0 */
     float fraction;    /* share of regions holding the fractal, [0, 1]; the rest are planet */
-    float transition;  /* metres; > 0 */
+    float transition;  /* metres, >= 0; 0 gives sharp borders */
     uint32_t seed;
     float jitter;      /* [0, 0.45]: how far sites stray from the grid; 0 gives cubes */
     float warp;        /* metres borders bend, >= 0 */

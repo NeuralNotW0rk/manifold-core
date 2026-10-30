@@ -181,7 +181,7 @@ void ManifoldWorld::update_raymarch_material()
     // The shader divides by these, so keep them positive when unused.
     m.set_shader_parameter("fractal_region_size", rp.size > 0.0f ? rp.size : 1.0f);
     m.set_shader_parameter("fractal_region_fraction", rp.fraction);
-    m.set_shader_parameter("fractal_region_transition", rp.transition > 0.0f ? rp.transition : 1.0f);
+    m.set_shader_parameter("fractal_region_transition", rp.enabled ? rp.transition : 1.0f); // 0: sharp
     m.set_shader_parameter("fractal_region_seed", static_cast<int64_t>(rp.seed));
     m.set_shader_parameter("fractal_region_jitter", rp.jitter);
     m.set_shader_parameter("fractal_region_warp", rp.warp);

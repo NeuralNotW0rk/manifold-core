@@ -132,7 +132,12 @@ and mesh by bounding how fast the mix can change. When copies are all placed
 alike, only borders between fractal and planet regions are bands. Regions cost
 GPU time: seen from 3 km up at 720p, half tree planet and half planet takes
 about 9 ms a frame, against 2.3 ms for the planet alone and 1 ms for the tree
-planet; with turned copies, about 15 ms.
+planet; with turned copies, about 15 ms. Bands cost the most from close by:
+rays crossing one take small steps, each evaluating two regions. Standing at a
+band between a planet-sized Mandelbox and the planet at 1908x960, a frame
+takes 166 ms with 50 m transitions and 84 ms with 20 m. A transition of 0
+makes borders sharp instead, walls with no band (50 ms there, against 15 ms
+without regions), and suits regions seen up close.
 
 The mesher can prove air empty inside fractals but rarely rock solid: a
 fractal's distance estimate inside rock is far too small. ManifoldWorld's

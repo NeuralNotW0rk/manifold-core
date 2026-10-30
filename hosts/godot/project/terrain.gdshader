@@ -622,9 +622,17 @@ void fragment()
     float t = 0.0;
     bool hit = false;
     int steps = 0;
+    // With regions, finding a point's region costs more than the fractal;
+    // the walk remembers it, so only steps nearing a border search again.
+    SdePlanet planet = world_planet();
+    SdeFractal fractal = world_fractal();
+    SdeCarveGrid grid = carve_grid();
+    SdeWorldWalk walk = sdeWorldWalkStart();
     for (int i = 0; i < max_steps && t < max_distance; i++) {
         steps = i;
-        float d = map(ro + rd * t, footprint * t);
+        vec3 q = ro + rd * t;
+        walk = sdeWorldWalk(planet, fractal, q, footprint * t, walk);
+        float d = sdeApplyCarveGrid(walk.distance, q, grid);
         if (d < sdeHitThreshold(t)) {
             hit = true;
             break;

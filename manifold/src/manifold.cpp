@@ -327,7 +327,7 @@ bool isValid(const mf_region_params& r)
     if (r.enabled == 0)
         return true;
     if (r.enabled != 1 || !(r.size > 0.0f) || !isFinite(r.size) || !inRange(r.fraction, 0.0f, 1.0f)
-        || !(r.transition > 0.0f) || !isFinite(r.transition) || !inRange(r.jitter, 0.0f, 0.45f)
+        || !(r.transition >= 0.0f) || !isFinite(r.transition) || !inRange(r.jitter, 0.0f, 0.45f)
         || !(r.warp >= 0.0f) || !isFinite(r.warp) || r.anchor > MF_REGION_ANCHOR_SITE
         || !inRange(r.rotation, 0.0f, 1.0f) || !inRange(r.scale_range, 0.0f, 8.0f))
         return false;
@@ -676,13 +676,15 @@ private:
 // sdeWorld's region branch for count points, step for step, with the copies
 // of the fractal evaluated in batches: first each point's own region, then,
 // for points near a band, the regions around it. Points clear of every
-// region (sdeRegionClear) skip both.
+// region (sdeRegionClear) skip both. With sharp borders, sdeRegionsSharp
+// finishes each point from its own region, unbatched past a wall.
 void evalRegionsBatch(const mf_context& ctx, const float3* p, size_t count, float* out, float detail)
 {
     using namespace manifold::sde;
     const SdeFractal fractal = ctx.fractal.view();
     const float halfBand = sdeRegionHalfBand(fractal);
     const float clearSkip = sdeRegionClearSkip(fractal);
+    const bool sharp = fractal.regionTransition <= 0.0f;
     const bool alike = sdeRegionCopiesAlike(fractal) == 1u;
     RegionCache cache(ctx.planet, fractal);
     struct Point {
@@ -747,6 +749,10 @@ void evalRegionsBatch(const mf_context& ctx, const float3* p, size_t count, floa
         if (pt.frame.filled == 1u)
             copy = jobs[next++].d;
         pt.own = sdeRegionDistance(fractal, pt.frame, pt.planet, copy);
+        if (sharp) {
+            pt.own = sdeRegionsSharp(ctx.planet, fractal, pt.r, pt.frame, p[i], detail, pt.own);
+            continue;
+        }
         neighbours.push_back({0.0f, pt.own, kNoJob});
         if (pt.r.apart >= 2.0f * halfBand) {
             pt.beyond = pt.r.apart;
@@ -786,6 +792,10 @@ void evalRegionsBatch(const mf_context& ctx, const float3* p, size_t count, floa
         const Point& pt = points[i];
         if (pt.clear >= clearSkip) {
             out[i] = pt.clear;
+            continue;
+        }
+        if (sharp) {
+            out[i] = pt.clear > 0.0f ? std::max(pt.own, pt.clear) : pt.own;
             continue;
         }
         SdeRegionSum s = sdeRegionSumStart();
@@ -1433,8 +1443,13 @@ uint32_t mf_raycast(const mf_context* ctx, const float origin[3], const float di
     d = d * (1.0f / len);
 
     float t = 0.0f;
+    SdeWorldWalk walk = sdeWorldWalkStart(); // regions are searched for only near their bands
+    const SdeCarveGrid grid = ctx->grid.view();
+    const SdeFractal fractal = ctx->fractal.view();
     for (int i = 0; i < 1024 && t <= max_distance; ++i) {
-        const float dist = evalSde(*ctx, o + d * t);
+        const float3 p = o + d * t;
+        walk = sdeWorldWalk(ctx->planet, fractal, p, 0.0f, walk);
+        const float dist = sdeApplyCarveGrid(walk.distance, p, grid);
         if (dist < sdeHitThreshold(t)) {
             *out_distance = t;
             return 1;

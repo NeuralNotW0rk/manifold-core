@@ -1485,6 +1485,33 @@ void testDetail(mf_context* ctx)
 // regions are raised plateaus; or a box, so turned copies differ. Each
 // region is its own world, joined across bands, and the estimate stays
 // conservative everywhere.
+// Rays cast by mf_raycast, which keeps track of its region along the way,
+// against the same rays marched one mf_sde_eval at a time: how many land
+// apart. They should land at the same point.
+int walkMismatches(const mf_context* ctx, Vec3 c, float half, int count, Rng& rng)
+{
+    int mismatches = 0;
+    for (int i = 0; i < count; ++i) {
+        const Vec3 o = c + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * half;
+        const Vec3 dir = normalize(rng.direction());
+        float cast = -1.0f;
+        if (!mf_raycast(ctx, &o.x, &dir.x, 3000.0f, &cast))
+            cast = -1.0f;
+        float marched = -1.0f;
+        float t = 0.0f;
+        for (int k = 0; k < 1024 && t <= 3000.0f; ++k) {
+            const float dist = sde(ctx, o + dir * t);
+            if (dist < 0.0004f * t + 0.001f) {
+                marched = t;
+                break;
+            }
+            t += dist;
+        }
+        mismatches += std::fabs(cast - marched) > 1e-3f;
+    }
+    return mismatches;
+}
+
 void testRegions(mf_context* ctx)
 {
     mf_planet_params planet;
@@ -1567,15 +1594,40 @@ void testRegions(mf_context* ctx)
     sited.regions.anchor = MF_REGION_ANCHOR_SITE;
     sited.regions.rotation = 1.0f;
     sited.regions.scale_range = 0.5f;
+    // Each with bands, then with sharp borders (transition 0).
     for (const mf_fractal_params* config : {&params, &turned, &sited}) {
         const mf_fold* steps = config == &params ? &sphere : boxSteps;
-        EXPECT(mf_set_fractal(ctx, config, steps, 1) == MF_OK);
-        for (int i = 0; i < 6; ++i) {
-            const Vec3 c = nearGround();
-            EXPECT(conservativeViolations(ctx, c, 150.0f, 300, rng) == 0);
-            EXPECT(batchMismatches(ctx, c, 150.0f, 300, rng) == 0);
+        for (float transition : {config->regions.transition, 0.0f}) {
+            mf_fractal_params set = *config;
+            set.regions.transition = transition;
+            EXPECT(mf_set_fractal(ctx, &set, steps, 1) == MF_OK);
+            for (int i = 0; i < 6; ++i) {
+                const Vec3 c = nearGround();
+                EXPECT(conservativeViolations(ctx, c, 150.0f, 300, rng) == 0);
+                EXPECT(batchMismatches(ctx, c, 150.0f, 300, rng) == 0);
+                EXPECT(walkMismatches(ctx, c, 150.0f, 40, rng) == 0);
+            }
         }
     }
+
+    // Sharp borders: away from its walls, each region is exactly its own
+    // world, so rays from space land on the planet or the plateau (within
+    // the hit threshold, 1.4 m out there), and on both; only the few that
+    // meet a wall's side land between.
+    mf_fractal_params sharp = params;
+    sharp.regions.transition = 0.0f;
+    EXPECT(mf_set_fractal(ctx, &sharp, &sphere, 1) == MF_OK);
+    int sharpPlanet = 0, sharpPlateau = 0, between = 0;
+    for (int i = 0; i < 200; ++i) {
+        const Vec3 dir = rng.direction();
+        const float r = landing(ctx, center, dir);
+        const bool planetGround = std::fabs(r - landing(planetOnly, center, dir)) < 2.0f;
+        const bool plateauGround = std::fabs(r - plateau) < 2.0f;
+        sharpPlanet += planetGround;
+        sharpPlateau += plateauGround;
+        between += !planetGround && !plateauGround;
+    }
+    EXPECT(sharpPlanet > 20 && sharpPlateau > 20 && between < 10);
 
     // Turned copies differ from the unturned box, and from region to region.
     mf_context* unturned = nullptr;
