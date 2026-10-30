@@ -88,8 +88,7 @@ const int kLayerSand = 6;
 const int kLayerSnow = 7;
 const int kLayerDarkRock = 8;
 const int kLayerTanRock = 9;
-const int kLayerPaleRock = 10;
-const int kLayers = 11;
+const int kLayers = 10;
 // Metres per repeat of a material's texture. Far off, where repeats would
 // line up into a grid, it crossfades to palette_tile_far.
 uniform float palette_tile = 3.0;
@@ -100,16 +99,18 @@ uniform float palette_tile_far = 17.0;
 uniform float palette_height_blend = 0.5;
 uniform float palette_normal_strength = 1.0;
 
-// The fractal's surfaces are bare rock in strata, whatever their slope (the
-// planet's terrain keeps the rules in terrain_weights): bands of the orbit
-// trap's distance to the nearest fold plane (see sde_fractal.h), so layers run
-// alongside the scratches below. The rocks run dark to pale (kLayerDarkRock,
-// kLayerRock, kLayerTanRock, kLayerStrata, kLayerPaleRock): darkest along the
-// scratches, paling band by band away from them and back, so neighbouring
-// layers are always similar rocks.
-const int kStrataRocks[5] = int[5](8, 0, 9, 1, 10);
-// A band's thickness, in fractal units of the trap's distance.
-uniform float strata_band = 0.05;
+// The fractal's surfaces are bare rock, whatever their slope (the planet's
+// terrain keeps the rules in terrain_weights), graded by the orbit trap's
+// distance to the nearest fold plane (see sde_fractal.h): from the first of
+// these rocks along the scratches below, through the second, to the third
+// away from them (kLayerDarkRock, kLayerRock, kLayerTanRock), and from darker
+// to lighter. Give all three the same layer to grade by tone alone.
+const int kStrataRocks[3] = int[3](8, 0, 9);
+// How far from a fold plane, in fractal units of the trap's distance, the
+// gradient reaches its end.
+uniform float strata_range = 0.3;
+// How much darker the rock is at the scratches and lighter away from them.
+uniform float strata_tone = 0.25;
 // Scratches: the fractal's orbit traps (see sde_fractal.h) cut fine grooves
 // into its rock where the folded point passed near a fold plane, at every
 // pass's scale. They're lighting only: walls tilt the normal, floors are
@@ -319,17 +320,19 @@ void take_share(inout vec4 w0, inout vec4 w1, inout vec4 w2, int layer, float k)
         w2[layer - 8] += k;
 }
 
-// Moves a share own of the weights onto the strata at trap distance c: down
-// the rocks and back up, a band each, blending into the next rock over the
-// middle of each band.
-void strata_weights(float c, float own, inout vec4 w0, inout vec4 w1, inout vec4 w2)
+// Where trap distance c falls along the fractal rock's gradient, 0 to 1.
+float strata_gradient(float c)
 {
-    float x = mod(c / strata_band, 8.0);
-    float q = 4.0 - abs(x - 4.0); // 0 to 4 and back
-    int i = min(int(q), 3);
-    float f = smoothstep(0.25, 0.75, q - float(i));
+    return smoothstep(0.0, strata_range, c);
+}
+
+// Moves a share own of the weights onto the fractal rock at gradient g.
+void strata_weights(float g, float own, inout vec4 w0, inout vec4 w1, inout vec4 w2)
+{
+    float q = g * 2.0;
+    int i = min(int(q), 1);
     take_share(w0, w1, w2, kStrataRocks[i], own);
-    take_share(w0, w1, w2, kStrataRocks[i + 1], own * f);
+    take_share(w0, w1, w2, kStrataRocks[i + 1], own * (q - float(i)));
 }
 
 // Each layer's share of the terrain at p, summing to 1, from how the surface
@@ -667,9 +670,11 @@ void fragment()
     terrain_weights(p, shape, up, height, open, w0, w1, w2);
     float fractal_own = fractal_share(p, footprint * t);
     float trap_c = 1.0e20;
+    float strata = 1.0;
     if (fractal_own > 0.0) {
         trap_c = groove_trap(p, footprint * t);
-        strata_weights(trap_c, fractal_own, w0, w1, w2);
+        strata = strata_gradient(trap_c);
+        strata_weights(strata, fractal_own, w0, w1, w2);
     }
     // The hit's change per pixel, for mip levels. Across a silhouette it
     // jumps to the far surface, so it's held to what a surface this steep
@@ -689,6 +694,7 @@ void fragment()
     palette_mix(near_, far_, w0, w1, w2, albedo, roughness, occlusion, bumped);
     // Broad light and dark patches, so repeats don't line up into a grid.
     albedo *= mix(0.8, 1.1, sdeRegionNoise(p * (1.0 / 23.0), 233u).x);
+    albedo *= mix(1.0, mix(1.0 - strata_tone, 1.0 + 0.5 * strata_tone, strata), fractal_own);
     trap_grooves(p, trap_c, footprint * t, max(pixel, 0.005), trap_strength * fractal_own, bumped, albedo, occlusion);
     if (material_view != 0) {
         albedo = trap_view(p, footprint * t);
