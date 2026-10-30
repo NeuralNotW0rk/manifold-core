@@ -66,6 +66,7 @@ struct Params
 ConstantBuffer<Params> gParams;
 StructuredBuffer<float3> gPoints;
 RWStructuredBuffer<float> gDistances;
+RWStructuredBuffer<SdeOrbitTrap> gTraps;
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -73,4 +74,5 @@ void main(uint3 id : SV_DispatchThreadID)
 {
     float3 p = gPoints[id.x];
     gDistances[id.x] = sdeApplyCarveGrid(sdeWorld(gParams.planet, gParams.fractal, p, gParams.detail), p, gParams.carveGrid);
+    gTraps[id.x] = sdeWorldTrap(gParams.planet, gParams.fractal, p, gParams.detail);
 }

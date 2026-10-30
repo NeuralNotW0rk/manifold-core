@@ -66,6 +66,9 @@ uniform float ao_light_affect = 0.5;
 uniform float cave_fill = 1.0;
 uniform float cave_fill_range = 150.0;
 uniform vec3 cave_fill_color : source_color = vec3(1.0, 0.92, 0.8);
+// 0 draws materials; 1 to 3 show the fractal's orbit traps (see trap_view).
+// ManifoldWorld.material_view sets it.
+uniform int material_view = 0;
 
 // The hit, for light().
 varying vec3 hit_world;
@@ -153,24 +156,53 @@ SDE_FN float sdeFractalUnits(SdeFractal fractal, vec3 origin, float detail)
 {
     return 1.0e20;
 }
+SDE_FN SdeOrbitTrap sdeFractalTrap(SdeFractal fractal, vec3 origin, float detail)
+{
+    return sdeOrbitTrapStart();
+}
 // MANIFOLD_FRACTAL_END
 
 #include "res://shared/sde_world.gdshaderinc"
 
+SdePlanet world_planet()
+{
+    return SdePlanet(planet_center, planet_radius, planet_amplitude, planet_frequency, uint(planet_octaves),
+                     uint(planet_seed));
+}
+
+SdeFractal world_fractal()
+{
+    return SdeFractal(fractal_center, fractal_scale, fractal_bound_radius, fractal_step_scale,
+                      uint(fractal_step_count), uint(fractal_combine), fractal_blend, uint(fractal_regions),
+                      fractal_region_size, fractal_region_fraction, fractal_region_transition,
+                      uint(fractal_region_seed), fractal_region_jitter, fractal_region_warp,
+                      fractal_region_warp_size, uint(fractal_region_anchor), fractal_region_rotation,
+                      fractal_region_scale_range);
+}
+
 // detail: metres, as in sde_world.h.
 float map(vec3 p, float detail)
 {
-    SdePlanet planet = SdePlanet(planet_center, planet_radius, planet_amplitude, planet_frequency,
-                                 uint(planet_octaves), uint(planet_seed));
     SdeCarveGrid grid = SdeCarveGrid(uint(carve_cell_mask), uint(carve_global_count), uint(carve_listed_count),
                                      carve_add_min, carve_add_max);
-    SdeFractal fractal = SdeFractal(fractal_center, fractal_scale, fractal_bound_radius, fractal_step_scale,
-                                    uint(fractal_step_count), uint(fractal_combine), fractal_blend,
-                                    uint(fractal_regions), fractal_region_size, fractal_region_fraction,
-                                    fractal_region_transition, uint(fractal_region_seed), fractal_region_jitter,
-                                    fractal_region_warp, fractal_region_warp_size, uint(fractal_region_anchor),
-                                    fractal_region_rotation, fractal_region_scale_range);
-    return sdeApplyCarveGrid(sdeWorld(planet, fractal, p, detail), p, grid);
+    return sdeApplyCarveGrid(sdeWorld(world_planet(), world_fractal(), p, detail), p, grid);
+}
+
+// A debug view of the orbit trap at p (material_view 1 to 3): the least
+// distance to each axis plane as red, green and blue; the least radius as
+// rainbow bands; the pass it fell on as a colour per pass. Grey without a
+// fractal.
+vec3 trap_view(vec3 p, float detail)
+{
+    SdeOrbitTrap trap = sdeWorldTrap(world_planet(), world_fractal(), p, detail);
+    if (trap.radius > 1.0e19)
+        return vec3(0.5);
+    vec3 phase = vec3(0.0, 0.33, 0.67);
+    if (material_view == 1)
+        return exp(-trap.axes * 3.0);
+    if (material_view == 2)
+        return 0.5 + 0.5 * cos(6.2831853 * (trap.radius * 0.5 + phase));
+    return 0.5 + 0.5 * cos(6.2831853 * (trap.depth * 0.13 + phase));
 }
 
 vec3 sde_normal(vec3 p, float e, float detail)
@@ -281,6 +313,8 @@ void fragment()
     vec3 snow = vec3(0.9, 0.92, 0.95);
     vec3 albedo = mix(rock, grass, smoothstep(0.7, 0.85, flatness));
     albedo = mix(albedo, snow, smoothstep(0.55, 0.7, height) * smoothstep(0.6, 0.8, flatness));
+    if (material_view != 0)
+        albedo = trap_view(p, footprint * t);
 
     ALBEDO = albedo;
     ROUGHNESS = 0.9;

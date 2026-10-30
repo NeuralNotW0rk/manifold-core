@@ -220,13 +220,65 @@ SDE_FN uint sdeFractalStops(SdeFoldState z, float detail)
     return 0u;
 }
 
-// coarseW and fineW are the two levels' w when the loop stopped, before the
-// steps after it.
-SDE_FN float sdeFractalBlend(float coarse, float fine, float coarseW, float fineW, float detail)
+// How much of the coarse level to take: 0 just past the threshold, 1 by the
+// time an earlier pass could have stopped. coarseW and fineW are the two
+// levels' w when the loop stopped, before the steps after it.
+SDE_FN float sdeFractalBlendWeight(float coarseW, float fineW, float detail)
 {
     float past = log(coarseW * detail) / log(max(fineW / coarseW, 1.0001f));
-    float t = min(max(past, 0.0f), 1.0f);
-    return fine + (coarse - fine) * t;
+    return min(max(past, 0.0f), 1.0f);
+}
+
+SDE_FN float sdeFractalBlend(float coarse, float fine, float coarseW, float fineW, float detail)
+{
+    return fine + (coarse - fine) * sdeFractalBlendWeight(coarseW, fineW, detail);
+}
+
+// Orbit traps, for materials: how near the folded point came to the origin
+// and to each axis plane, in fractal units, over the start of the loop and
+// each pass of it. Alongside sdeFractalUnits, a fractal defines
+//
+//   SdeOrbitTrap sdeFractalTrap(SdeFractal fractal, float3 origin, float detail);
+//
+// which runs the same steps keeping these, so marching never pays for them.
+// Passes past the detail cutoff leave them alone as they leave the shape
+// alone, and the pass after a stop is blended in by the same weight, so
+// traps don't sparkle far away or jump as the cutoff moves.
+struct SdeOrbitTrap
+{
+    float3 axes;  // least |p.x|, |p.y| and |p.z|
+    float radius; // least |p|
+    float depth;  // the pass after which |p| was least (0 before the loop), blended
+};
+
+SDE_FN SdeOrbitTrap sdeOrbitTrapStart()
+{
+    SdeOrbitTrap t;
+    t.axes = float3(1.0e20f, 1.0e20f, 1.0e20f);
+    t.radius = 1.0e20f;
+    t.depth = 0.0f;
+    return t;
+}
+
+SDE_FN SdeOrbitTrap sdeOrbitTrapAdd(SdeOrbitTrap t, SdeFoldState z, float depth)
+{
+    t.axes = float3(min(t.axes.x, abs(z.p.x)), min(t.axes.y, abs(z.p.y)), min(t.axes.z, abs(z.p.z)));
+    float r = length(z.p);
+    if (r < t.radius) {
+        t.radius = r;
+        t.depth = depth;
+    }
+    return t;
+}
+
+// weight as sdeFractalBlendWeight gives it.
+SDE_FN SdeOrbitTrap sdeOrbitTrapBlend(SdeOrbitTrap coarse, SdeOrbitTrap fine, float weight)
+{
+    SdeOrbitTrap t;
+    t.axes = fine.axes + (coarse.axes - fine.axes) * weight;
+    t.radius = fine.radius + (coarse.radius - fine.radius) * weight;
+    t.depth = fine.depth + (coarse.depth - fine.depth) * weight;
+    return t;
 }
 
 // Applies a prepared step (see SdeFractalStep in sde_terrain.h).

@@ -1260,6 +1260,13 @@ void testFractals(mf_context* ctx)
     EXPECT(source.find("coarse = sdeShapeBox(coarse, float3(0.0f, 0.0f, 0.0f), float3(6.0f, 6.0f, 6.0f));")
            != std::string::npos);
     EXPECT(source.find("return sdeFractalBlend(coarse.d, z.d, coarseW, fineW, detail);") != std::string::npos);
+    // Orbit traps run the same steps, a trap taken after each pass.
+    const size_t trapAt = source.find("SDE_FN SdeOrbitTrap sdeFractalTrap(SdeFractal fractal, float3 origin, float detail)");
+    EXPECT(trapAt != std::string::npos);
+    EXPECT(source.find("z = sdeFoldScaleOrigin(z, 2.0f, origin);", trapAt) != std::string::npos);
+    EXPECT(source.find("trap = sdeOrbitTrapAdd(trap, z, float(passes));", trapAt) != std::string::npos);
+    EXPECT(source.find("return sdeOrbitTrapBlend(trap, fine, sdeFractalBlendWeight(coarseW, z.w, detail));", trapAt)
+           != std::string::npos);
     uint32_t length = 0;
     char tiny[8] = "intact";
     EXPECT(mf_fractal_source(ctx, tiny, sizeof(tiny), &length) == MF_ERROR_CAPACITY);
@@ -1272,6 +1279,7 @@ void testFractals(mf_context* ctx)
     EXPECT(sde(ctx, planetProbe) == planetValue);
     EXPECT(mf_get_fractal(ctx, &view) == MF_OK && view.step_count == 0);
     EXPECT(fractalSource(ctx).find("return 1.0e20f;") != std::string::npos);
+    EXPECT(fractalSource(ctx).find("return sdeOrbitTrapStart();") != std::string::npos);
 }
 
 // Fractals combined with the planet: a 100 m sphere fractal centred on the

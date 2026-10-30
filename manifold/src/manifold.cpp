@@ -458,6 +458,37 @@ std::string fractalSource(const Fractal& f)
     return out + "    return sdeFractalBlend(coarse.d, z.d, coarseW, fineW, detail);\n}\n";
 }
 
+// sdeFractalTrap with the steps baked in; mirrors sde_fractal_interpreter.h.
+std::string fractalTrapSource(const Fractal& f)
+{
+    std::string out = "SDE_FN SdeOrbitTrap sdeFractalTrap(SdeFractal fractal, float3 origin, float detail)\n{\n";
+    if (f.steps.empty())
+        return out + "    return sdeOrbitTrapStart();\n}\n";
+    out += "    SdeFoldState z = sdeFoldStart(origin);\n";
+    const uint32_t head = f.params.head_count;
+    const uint32_t loopEnd = head + f.params.loop_count;
+    for (uint32_t i = 0; i < head; ++i)
+        appendStep(out, f.steps[i], "    ");
+    out += "    SdeOrbitTrap trap = sdeOrbitTrapAdd(sdeOrbitTrapStart(), z, 0.0f);\n";
+    if (f.params.iterations == 0 || loopEnd == head)
+        return out + "    return trap;\n}\n";
+    const std::string iterations = std::to_string(f.params.iterations) + "u";
+    out += "    uint passes = 0u;\n"
+           "    for (uint n = 0u; n < " + iterations + "; n++)\n    {\n"
+           "        if (sdeFractalStops(z, detail) == 1u)\n            break;\n";
+    for (uint32_t i = head; i < loopEnd; ++i)
+        appendStep(out, f.steps[i], "        ");
+    out += "        passes = n + 1u;\n"
+           "        trap = sdeOrbitTrapAdd(trap, z, float(passes));\n"
+           "    }\n"
+           "    if (passes == " + iterations + ")\n        return trap;\n"
+           "    float coarseW = z.w;\n";
+    for (uint32_t i = head; i < loopEnd; ++i)
+        appendStep(out, f.steps[i], "    ");
+    return out + "    SdeOrbitTrap fine = sdeOrbitTrapAdd(trap, z, float(passes + 1u));\n"
+                 "    return sdeOrbitTrapBlend(trap, fine, sdeFractalBlendWeight(coarseW, z.w, detail));\n}\n";
+}
+
 // PySpace's demo scenes (ray_marcher_demo.py), in fractal units, with the
 // radius each fits inside, measured by casting rays at it from afar.
 struct Preset {
@@ -1507,7 +1538,7 @@ mf_result mf_fractal_source(const mf_context* ctx, char* out_text, uint32_t capa
         return MF_ERROR_INVALID_ARGUMENT;
     std::string text;
     try {
-        text = fractalSource(ctx->fractal);
+        text = fractalSource(ctx->fractal) + "\n" + fractalTrapSource(ctx->fractal);
     } catch (const std::bad_alloc&) {
         return MF_ERROR_OUT_OF_MEMORY;
     }

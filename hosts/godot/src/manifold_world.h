@@ -102,6 +102,10 @@ public:
     // which lights caves (with the shader's cave fill), 0 (off) to 1.
     void set_step_occlusion(float strength);
     float get_step_occlusion() const { return step_occlusion_; }
+    // What the raymarched surface shows: 0 its materials, or a debug view of
+    // the fractal's orbit traps (1 axes, 2 radius, 3 depth; see SdeOrbitTrap).
+    void set_material_view(int view);
+    int get_material_view() const { return material_view_; }
     void set_material(const godot::Ref<godot::Material>& material);
     godot::Ref<godot::Material> get_material() const { return material_; }
     void set_raymarch_material(const godot::Ref<godot::ShaderMaterial>& material);
@@ -149,6 +153,7 @@ private:
     float draw_detail_ = 1.0f;
     float ambient_occlusion_ = 0.0f;
     float step_occlusion_ = 0.8f;
+    int material_view_ = 0;
     godot::Ref<godot::Material> material_;
     godot::Ref<godot::ShaderMaterial> raymarch_material_; // as set; never modified
     godot::Ref<godot::ShaderMaterial> draw_material_;     // the copy the quad draws with

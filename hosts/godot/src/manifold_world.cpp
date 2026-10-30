@@ -114,6 +114,7 @@ void ManifoldWorld::update_raymarch_material()
     m.set_shader_parameter("detail_pixels", draw_detail_);
     m.set_shader_parameter("ao_strength", ambient_occlusion_);
     m.set_shader_parameter("step_occlusion", step_occlusion_);
+    m.set_shader_parameter("material_view", static_cast<int64_t>(material_view_));
     m.set_shader_parameter("planet_center", Vector3(planet.center[0], planet.center[1], planet.center[2]));
     m.set_shader_parameter("planet_radius", planet.radius);
     m.set_shader_parameter("planet_amplitude", planet.amplitude);
@@ -564,6 +565,12 @@ void ManifoldWorld::set_step_occlusion(float strength)
     update_raymarch_material();
 }
 
+void ManifoldWorld::set_material_view(int view)
+{
+    material_view_ = std::clamp(view, 0, 3);
+    update_raymarch_material();
+}
+
 void ManifoldWorld::set_material(const godot::Ref<godot::Material>& material)
 {
     material_ = material;
@@ -622,6 +629,8 @@ void ManifoldWorld::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_ambient_occlusion"), &ManifoldWorld::get_ambient_occlusion);
     ClassDB::bind_method(D_METHOD("set_step_occlusion", "strength"), &ManifoldWorld::set_step_occlusion);
     ClassDB::bind_method(D_METHOD("get_step_occlusion"), &ManifoldWorld::get_step_occlusion);
+    ClassDB::bind_method(D_METHOD("set_material_view", "view"), &ManifoldWorld::set_material_view);
+    ClassDB::bind_method(D_METHOD("get_material_view"), &ManifoldWorld::get_material_view);
     ClassDB::bind_method(D_METHOD("set_material", "material"), &ManifoldWorld::set_material);
     ClassDB::bind_method(D_METHOD("get_material"), &ManifoldWorld::get_material);
     ClassDB::bind_method(D_METHOD("set_raymarch_material", "material"), &ManifoldWorld::set_raymarch_material);
@@ -652,6 +661,9 @@ void ManifoldWorld::_bind_methods()
                  "set_ambient_occlusion", "get_ambient_occlusion");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "step_occlusion", godot::PROPERTY_HINT_RANGE, "0,1,0.05"),
                  "set_step_occlusion", "get_step_occlusion");
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "material_view", godot::PROPERTY_HINT_ENUM,
+                              "Materials,Trap axes,Trap radius,Trap depth"),
+                 "set_material_view", "get_material_view");
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", godot::PROPERTY_HINT_RESOURCE_TYPE, "Material"),
                  "set_material", "get_material");
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "raymarch_material", godot::PROPERTY_HINT_RESOURCE_TYPE,

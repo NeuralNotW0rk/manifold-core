@@ -715,4 +715,22 @@ SDE_FN float sdeWorld(SdePlanet planet, SdeFractal fractal, float3 p, float deta
     return d;
 }
 
+// The orbit trap (see sde_fractal.h) at p in the fractal's copy, or with
+// regions its own region's copy, whether or not the fractal fills it. Traps
+// are defined everywhere, not just on the fractal, so the planet's surface
+// can take materials from them too. Without a fractal the trap never closes.
+// detail as sdeWorld takes it. For shading: once per pixel, not per step.
+SDE_FN SdeOrbitTrap sdeWorldTrap(SdePlanet planet, SdeFractal fractal, float3 p, float detail)
+{
+    if (fractal.stepCount == 0u)
+        return sdeOrbitTrapStart();
+    SdeFractalFrame frame = sdeFractalFrame(fractal);
+    if (fractal.regions != 0u && sdeRegionCopiesAlike(fractal) == 0u) {
+        SdeRegionQuery r = sdeRegionFind(planet, fractal, p);
+        uint h = sdeRegionHash(fractal, r.ix, r.iy, r.iz);
+        frame = sdeRegionFrame(planet, fractal, h, sdeRegionSite(fractal, r.ix, r.iy, r.iz, h));
+    }
+    return sdeFractalTrap(fractal, sdeFractalLocal(frame, p), sdeFractalDetail(frame, detail));
+}
+
 #endif // SDE_WORLD_H
