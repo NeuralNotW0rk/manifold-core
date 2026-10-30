@@ -137,7 +137,9 @@ rays crossing one take small steps, each evaluating two regions. Standing at a
 band between a planet-sized Mandelbox and the planet at 1908x960, a frame
 takes 166 ms with 50 m transitions and 84 ms with 20 m. A transition of 0
 makes borders sharp instead, walls with no band (50 ms there, against 15 ms
-without regions), and suits regions seen up close.
+without regions), and suits regions seen up close. What's left is the search
+for each step's region; baking regions on a grid didn't remove it beside a
+wall (see [docs/experiments/region-bake.md](docs/experiments/region-bake.md)).
 
 The mesher can prove air empty inside fractals but rarely rock solid: a
 fractal's distance estimate inside rock is far too small. ManifoldWorld's
