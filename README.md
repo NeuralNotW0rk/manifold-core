@@ -203,7 +203,8 @@ for an engine-agnostic core, with an engine spike added before ML.
    over the SDE marking where surface can exist) ✓; carve operation types (subtract
    and add, applied in order) ✓.
    Raymarching inside the cells as proxies was slower than the fullscreen pass for
-   this planet (see the `experiment/cell-proxies` branch); revisit for fractals.
+   this planet (see [docs/experiments/cell-proxies.md](docs/experiments/cell-proxies.md));
+   revisit for fractals.
 3. Physics bubble: Surface Nets mesher (`mf_mesh_region`) ✓; Jolt mesh shapes and a
    job thread ✓ (done in the Godot host, step 4)
 4. Engine spike: Godot host with mesh collision (Jolt) ✓, the planet raymarched
