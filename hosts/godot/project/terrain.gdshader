@@ -58,7 +58,7 @@ uniform float ao_radius = 0.04;
 uniform float step_occlusion = 0.8;
 uniform float openness = 0.0;
 uniform float sun_shadows = 1.0;
-uniform float shadow_softness = 12.0;
+uniform float shadow_softness = 48.0;
 uniform float ao_light_affect = 0.5;
 // A soft light that travels with the viewer and reveals the shape around
 // it: its strength is the occlusion above (so open surfaces catch it and
@@ -224,11 +224,15 @@ SdeFractal world_fractal()
 }
 
 // detail: metres, as in sde_world.h.
+SdeCarveGrid carve_grid()
+{
+    return SdeCarveGrid(uint(carve_cell_mask), uint(carve_global_count), uint(carve_listed_count), carve_add_min,
+                        carve_add_max);
+}
+
 float map(vec3 p, float detail)
 {
-    SdeCarveGrid grid = SdeCarveGrid(uint(carve_cell_mask), uint(carve_global_count), uint(carve_listed_count),
-                                     carve_add_min, carve_add_max);
-    return sdeApplyCarveGrid(sdeWorld(world_planet(), world_fractal(), p, detail), p, grid);
+    return sdeApplyCarveGrid(sdeWorld(world_planet(), world_fractal(), p, detail), p, carve_grid());
 }
 
 // A debug view of the orbit trap at p (material_view 1 to 3): the least
@@ -559,15 +563,27 @@ float sde_openness(vec3 p, vec3 n, float detail)
 // toward it. Near misses on the way soften the edge (softness: higher is
 // sharper). Rays still among rock after their steps count as shadowed:
 // deep in a cave, that's nearly always right.
+// Only near misses with the planet (and carves) soften: fractal distance
+// estimates run well under the true distance, so near "misses" with a
+// fractal would shade open air, in bands along its estimate's contours.
+// Where the world's distance isn't the planet's, the fractal leads, and the
+// ray only stops on a hit, so its shadows are sharp.
 float sde_sun(vec3 p, vec3 dir, float detail, float softness)
 {
+    SdePlanet planet = world_planet();
+    SdeFractal fractal = world_fractal();
+    SdeCarveGrid grid = carve_grid();
     float lit = 1.0;
     float s = 0.0;
     for (int i = 0; i < 96; i++) {
-        float d = map(p + dir * s, max(detail, 0.002 * s));
+        vec3 q = p + dir * s;
+        float world = sdeWorld(planet, fractal, q, max(detail, 0.002 * s));
+        float d = sdeApplyCarveGrid(world, q, grid);
         if (d < 0.0005 * s + 0.005)
             return 0.0;
-        lit = min(lit, softness * d / max(s, 0.01));
+        float ground = sdePlanet(planet, q);
+        if (abs(world - ground) <= 0.001 * abs(ground) + 0.001)
+            lit = min(lit, softness * d / max(s, 0.01));
         s += d;
         if (s > max_distance)
             return clamp(lit, 0.0, 1.0);
