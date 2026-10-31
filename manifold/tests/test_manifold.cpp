@@ -115,6 +115,31 @@ void testConservative(const mf_context* ctx)
     EXPECT(violations == 0);
 }
 
+// The planet's distance is continuous across its base radius, where the
+// bound below the terrain shell takes over: region bands sum distances and
+// assume each changes by at most a metre per metre, and a jump there once let
+// a band claim rock that wasn't, which crashed the mesher.
+void testPlanetBaseRadius(const mf_context* ctx)
+{
+    mf_planet_params planet;
+    mf_get_planet_params(ctx, &planet);
+    const Vec3 center{planet.center[0], planet.center[1], planet.center[2]};
+
+    Rng rng;
+    int jumps = 0;
+    for (int i = 0; i < 1000; ++i) {
+        const Vec3 dir = rng.direction();
+        for (float e : {0.001f, 0.05f, 1.0f}) {
+            const float above = sde(ctx, center + dir * (planet.radius + e));
+            const float below = sde(ctx, center + dir * (planet.radius - e));
+            jumps += std::fabs(above - below) > 2.0f * e * 1.001f + 1e-4f;
+        }
+    }
+    if (jumps)
+        std::printf("planet distance jumps across the base radius: %d\n", jumps);
+    EXPECT(jumps == 0);
+}
+
 void testDeterminism(const mf_context* ctx)
 {
     mf_context* twin = nullptr;
@@ -1607,6 +1632,10 @@ void testRegions(mf_context* ctx)
                 EXPECT(batchMismatches(ctx, c, 150.0f, 300, rng) == 0);
                 EXPECT(walkMismatches(ctx, c, 150.0f, 40, rng) == 0);
             }
+            // Around the planet's base radius, where the planet's distance
+            // switches bounds (see testPlanetBaseRadius).
+            for (int i = 0; i < 6; ++i)
+                EXPECT(conservativeViolations(ctx, center + rng.direction() * planet.radius, 20.0f, 500, rng) == 0);
         }
     }
 
@@ -1774,6 +1803,7 @@ int main(int argc, char** argv)
 
     testSurface(ctx);
     testConservative(ctx);
+    testPlanetBaseRadius(ctx);
     testDeterminism(ctx);
     testBatchMatchesSingle(ctx);
     testRaycast(ctx);
