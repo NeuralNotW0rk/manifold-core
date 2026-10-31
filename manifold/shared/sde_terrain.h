@@ -105,15 +105,21 @@ SDE_FN float sdePlanet(SdePlanet planet, float3 p)
 {
     float3 rel = p - planet.center;
     float r = length(rel);
-    // All terrain lies in the shell [radius, radius + amplitude]. Below it the
-    // surface is at least radius - r away: a guaranteed bound, and larger than
-    // the scaled estimate wherever that estimate could be trusted.
-    if (r < planet.radius)
-        return r - planet.radius;
+    // All terrain lies in the shell [radius, radius + amplitude], so below it
+    // the surface is at least radius - r away. That and the scaled estimate
+    // are both bounds; below the shell take the deeper, so the distance stays
+    // continuous across radius (code that sums distances, such as region
+    // bands, relies on each changing by at most a metre per metre). Deep
+    // enough, radius - r is the deeper whatever the height: skip the noise.
+    float below = r - planet.radius;
+    if (below * (1.0f - kSdeStepScale) <= -kSdeStepScale * planet.amplitude)
+        return below;
     float3 dir = rel * (1.0f / max(r, 0.000001f));
-    float d = (r - planet.radius - sdePlanetHeight(planet, dir)) * kSdeStepScale;
+    float d = (below - sdePlanetHeight(planet, dir)) * kSdeStepScale;
+    if (below < 0.0f)
+        return min(d, below);
     // Above the shell the distance to it is exact, so rays from space step fast.
-    return max(d, r - planet.radius - planet.amplitude);
+    return max(d, below - planet.amplitude);
 }
 
 // Distance at which a ray marched to t counts as touching the surface. CPU

@@ -1177,12 +1177,20 @@ void buildMesh(const mf_context& ctx, const mf_mesh_params& params, mf_mesh& mes
                 continue;
             uint32_t q[4];
             static constexpr bool kStepBack[4][2] = {{false, false}, {true, false}, {true, true}, {false, true}};
+            bool missing = false;
             for (int s = 0; s < 4; ++s) {
                 uint32_t at[3] = {cell[0], cell[1], cell[2]};
                 at[b] -= kStepBack[s][0];
                 at[c] -= kStepBack[s][1];
                 q[s] = cellVertex[cellIndex(at[0], at[1], at[2])];
+                missing = missing || q[s] == UINT32_MAX;
             }
+            // Every cell around a crossed edge has a vertex unless a block
+            // was proven solid or empty and wasn't: a distance that claims
+            // more room than there is. Leave a hole rather than index past
+            // the vertices.
+            if (missing)
+                continue;
             if (!(v0 < 0.0f))
                 std::swap(q[1], q[3]); // reverse the winding
             // The four vertices rarely lie in a plane. Split along whichever
