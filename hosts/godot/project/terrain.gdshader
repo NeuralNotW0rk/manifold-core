@@ -7,9 +7,13 @@
 //
 // Experiment (planet_mesh.gd): with PLANET_MESH defined after shader_type,
 // this draws the planet's terrain as rasterised cube-sphere patches instead,
-// shaded by the same material code below.
+// shaded by the same material code below. With WORLD_MESH too
+// (world_mesh.gd), it shades any mesh of the world, such as ManifoldWorld's
+// Surface Nets region mesh, with the fractal and its regions as they are.
 shader_type spatial;
-#ifdef PLANET_MESH
+#if defined(WORLD_MESH)
+render_mode cull_disabled;
+#elif defined(PLANET_MESH)
 render_mode cull_back;
 #else
 // Opaque materials that write DEPTH run twice in Forward+: once for the depth
@@ -792,7 +796,12 @@ float sde_sun(vec3 p, vec3 dir, float detail, float softness)
     return 0.0;
 }
 
-#ifdef PLANET_MESH
+#if defined(WORLD_MESH)
+void vertex()
+{
+    mesh_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+#elif defined(PLANET_MESH)
 // The patch grid (planet_mesh.gd) spans x and z from 0 to 1; y is 0 on the
 // patch and 1 on its skirt. Its node sits at the origin, unrotated, so model
 // space is world space.

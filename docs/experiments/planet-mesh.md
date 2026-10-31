@@ -170,3 +170,39 @@ value is tolerated (0.35 field units is about 1 m of height):
   skipping it, and how short that march is with a field this flat is the
   next thing to measure.
 - The bisection's cost was within run-to-run noise (under 0.5 ms).
+
+## Follow-up: meshing the whole world
+
+2026-10-31. Raymarching soft region borders turned out to cost about twice
+the steps of sharp ones, inherently (the averaged distance grows ~0.18 m per
+metre in a band, against ~0.34 elsewhere, itself the planet's 0.35 step
+scale): ~65-70 ms native and ~34 ms with FSR2 at the border camera below.
+Meshing removes that cost rather than trimming it, so the world is now
+treated as static (planet, fractal and transitions) and this measures what
+meshing all of it would take.
+
+`world_mesh.gd` draws ManifoldWorld's Surface Nets region mesh (the collision
+mesh around the player) with `terrain.gdshader` compiled with `WORLD_MESH`:
+vertices as given, shaded by the same per-pixel material code with the full
+world. `--world-mesh-only` hides the raymarcher; `--wm-cell` and `--wm-cells`
+size the region.
+
+At `--camera -1206.921,1620.154,1554.671,-0.45783,-0.65717,0.59876` (a soft
+border, 20 m transition), 1280x720, region mesh only:
+
+| Cell | Region | Triangles | Build (one worker) | GPU native | GPU FSR2 |
+|------|--------|-----------|--------------------|------------|----------|
+| 1 m  | 256 m  | 2.64 M    | 5.3 s              | 14.9 ms    |          |
+| 2 m  | 512 m  | 1.77 M    | 3.9 s              | 12.5 ms    | 6.3 ms   |
+
+- Images match the raymarched scene, bands included; per-pixel shading
+  keeps the fractal's fine detail on a 2 m mesh.
+- 0.5 m over 128 m crashes the process (segfault, not yet traced: the mesher
+  or Jolt's collision shape from millions of triangles).
+- Most of the triangles are fractal surface the camera can't see; a 512 m
+  region at uniform resolution is not how it would ship.
+
+So the GPU side pays: a fifth to a sixth of the march here. What decides it
+is the CPU side and memory: triangle counts and build time per region, which
+call for chunks with level of detail (coarser cells further out), built in
+parallel, and culling what can't be seen.

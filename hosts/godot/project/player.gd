@@ -74,6 +74,9 @@ func _ready() -> void:
 	if sun:
 		_planet_mesh.sun_path = sun.get_path()
 	get_parent().add_child.call_deferred(_planet_mesh)
+	var world_mesh: Node = preload("res://world_mesh.gd").new()
+	world_mesh.world_path = world.get_path()
+	get_parent().add_child.call_deferred(world_mesh)
 	# FSR2 and TAA keep each pixel's history, which the raymarcher's surface
 	# needs readying for (see RaymarchMotion).
 	var viewport := get_viewport()
