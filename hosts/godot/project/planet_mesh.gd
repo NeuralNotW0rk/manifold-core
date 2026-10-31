@@ -86,7 +86,7 @@ func _process(_delta: float) -> void:
 			_material.shader = shader
 		for c in _world.get_children(true):
 			if c is GeometryInstance3D and c.material_override == draw:
-				c.visible = not (enabled and cut_view == 1)
+				c.visible = not (enabled and (cut_view == 1 or cut_view >= 3))
 	var camera := get_viewport().get_camera_3d()
 	if not enabled or not draw or not camera:
 		return
@@ -97,6 +97,7 @@ func _process(_delta: float) -> void:
 	_material.set_shader_parameter("cut_step_count", draw.get_shader_parameter("fractal_step_count"))
 	_material.set_shader_parameter("fractal_step_count", 0) # shaded as the planet alone
 	_material.set_shader_parameter("cut_view", cut_view)
+	_material.set_shader_parameter("patch_grid", grid)
 	_center = draw.get_shader_parameter("planet_center")
 	_radius = draw.get_shader_parameter("planet_radius")
 	_amplitude = draw.get_shader_parameter("planet_amplitude")

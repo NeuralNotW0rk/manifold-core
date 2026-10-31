@@ -118,10 +118,19 @@ uniform bool mesh_sdf_shadows = false;
 // 0 so the shading reads the planet alone.
 uniform int cut_view = 0;
 uniform int cut_step_count = 0;
-// Sinking less than this (metres) doesn't count as cut: with a blend, the
-// ground sinks by up to blend / 4 almost everywhere (see mf_combine_op).
+// cut_view 3 counts only mesh inside rock, 4 only mesh above the surface;
+// 5 shows how far each vertex sank, as a share of the most it can.
+// A field value under this (metres) doesn't count as cut.
 uniform float cut_tolerance = 0.0;
+// With a blend, a smooth intersect sinks the ground almost everywhere (see
+// mf_combine_op): by up to blend in field units, which the planet scales by
+// kSdeStepScale, so up to blend / kSdeStepScale metres. Each vertex sinks
+// with it (the fractal evaluated per vertex, at the grid's cell size);
+// deeper than that is a cave, which the mesh leaves to the march.
+uniform bool follow_blend = true;
+uniform int patch_grid = 32;
 varying vec3 mesh_world;
+varying float mesh_sink;
 #else
 // Experiment (planet_mesh.gd): a mesh draws the planet, so the march looks
 // for the fractal alone, and only nearer than what's already drawn.
@@ -794,9 +803,33 @@ void vertex()
     else
         cube = vec3(s * a.x, a.y, s);
     vec3 dir = normalize(cube);
-    float h = sdePlanetHeight(world_planet(), dir);
+    float r = planet_radius + sdePlanetHeight(world_planet(), dir);
+    float sink = 0.0;
+    if (follow_blend && cut_step_count > 0 && fractal_blend > 0.0) {
+        SdeFractal cutter = world_fractal();
+        cutter.stepCount = uint(cut_step_count);
+        float cell = patch_rect.z * (PI / 4.0) * planet_radius / float(patch_grid);
+        // Near its zero the blended field is nearly flat (the smooth max's
+        // rounding is quadratic there), so stepping down by it crawls. The
+        // march stops where it first drops under the hit threshold; bisect
+        // for that depth instead.
+        float e = sdeHitThreshold(length(planet_center + dir * r - INV_VIEW_MATRIX[3].xyz));
+        if (sdeWorld(world_planet(), cutter, planet_center + dir * r, cell) > e) {
+            float lo = 0.0;
+            float hi = fractal_blend / kSdeStepScale;
+            for (int i = 0; i < 10; i++) {
+                float mid = 0.5 * (lo + hi);
+                if (sdeWorld(world_planet(), cutter, planet_center + dir * (r - mid), cell) > e)
+                    lo = mid;
+                else
+                    hi = mid;
+            }
+            sink = hi;
+        }
+    }
+    mesh_sink = sink;
     float drop = VERTEX.y * skirt_drop * patch_rect.z * planet_radius;
-    VERTEX = planet_center + dir * (planet_radius + h - drop);
+    VERTEX = planet_center + dir * (r - sink - drop);
     NORMAL = dir;
     mesh_world = VERTEX;
 }
@@ -821,14 +854,16 @@ void fragment()
     float steps = 0.0;
     vec3 p = mesh_world;
     SdePlanet planet = world_planet();
-    // Cuts only take rock away, so the mesh is the surface wherever the
-    // world's distance there is still the planet's.
+    // The mesh is the surface wherever the world's distance there is about
+    // 0: above it, the ground was cut away (or sinks deeper than the
+    // vertices followed); below, rock the triangles cut through.
     bool cut = false;
     if (cut_view != 0) {
         SdeFractal cutter = world_fractal();
         cutter.stepCount = uint(cut_step_count);
         float w = sdeWorld(planet, cutter, p, footprint * t);
-        cut = w > sdePlanet(planet, p) + sdeHitThreshold(t) + cut_tolerance;
+        float e = sdeHitThreshold(t) + cut_tolerance;
+        cut = cut_view == 3 ? w < -e : (cut_view == 4 ? w > e : abs(w) > e);
     }
 #else
     vec4 view = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, 1.0, 1.0);
@@ -977,9 +1012,11 @@ void fragment()
     float fill = cave_fill * enclosed * mix(1.0, near, 0.5) * exp(-t / cave_fill_range);
     EMISSION = albedo * cave_fill_color * fill;
 #ifdef PLANET_MESH
-    if (cut_view == 1) {
+    if (cut_view == 1 || cut_view >= 3) {
         ALBEDO = vec3(0.0);
         EMISSION = cut ? vec3(4.0, 0.0, 0.0) : vec3(0.0, 4.0, 0.0);
+        if (cut_view == 5)
+            EMISSION = vec3(mesh_sink * kSdeStepScale / max(fractal_blend, 0.001), 0.0, 0.0);
     } else if (cut) {
         ALBEDO *= 0.999; // keeps the test from being compiled out
     }

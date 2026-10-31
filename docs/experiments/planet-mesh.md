@@ -121,3 +121,52 @@ vertex), not a wider band of marching.
 
 The per-pixel test costs 0.45 ms (Mandelbox 4x), 0.2 ms (Tree 2x) and nothing
 measurable (Butterweed 4x) at 1280x720 native.
+
+## Follow-up: the mesh following a blend
+
+With blending kept, the mesh has to sink with the ground. Each vertex now
+evaluates the blended world (`follow_blend`, at its grid cell's size as
+detail) and moves down to where the field first drops under the hit
+threshold at the vertex's camera distance, which is where the march would
+stop. The cut test became two-sided, `|world| > threshold`: above means cut
+away or sunk deeper than the vertices followed, below means rock a triangle
+cuts through. `--cut-view 3` and `4` count each side alone, `5` shows each
+vertex's sink.
+
+What it took:
+
+- **The sink is bigger than blend / 4.** blend / 4 is how much the smooth
+  max raises the field. The planet's field is the height difference times
+  `kSdeStepScale` (0.35), so in metres the ground can sink by up to
+  blend / 0.35, about 2.9 x blend. With Mandelbox 4x and blend 5, vertices
+  sank 0.8-0.9 of that, about 12 m, nearly everywhere.
+- **Stepping by the field doesn't converge.** Near the blended surface the
+  field is nearly flat (the smooth max's rounding is quadratic), so stepping
+  down by its value crawls: 3, 8 and 12 steps left the same gap. The vertex
+  bisects over [0, blend / 0.35] instead (11 evaluations).
+
+Share of ground the test still calls cut, Mandelbox 4x, by how big a field
+value is tolerated (0.35 field units is about 1 m of height):
+
+| Camera | Blend | 0.05 | 0.1 | 0.2 | 0.5 |
+|--------|-------|------|-----|-----|-----|
+| low    | 0     | 7.9  | 7.5 | 6.9 | 5.9 |
+| low    | 5     | 97   | 84  | 33  | 5.3 |
+| low    | 20    | 97   | -   | 62  | 18  |
+| high   | 0     | 4.5  | 4.2 | 4.0 | 3.6 |
+| high   | 5     | 97   | 97  | 93  | 46  |
+| high   | 20    | 99   | 99  | 98  | 88  |
+
+(The low, blend 20, 0.1 run read 0%, an outlier.)
+
+- At each vertex the mesh is on the surface, but between vertices it isn't:
+  the blended ground has relief finer than the grid (it follows the
+  fractal's interior estimate), within about 0.6-1.4 m of height near the
+  camera and more from 600 m up, where cells are coarser.
+- So with a blend the mesh can't stand in for the surface the way it does at
+  blend 0. It is a good place to start the march: about 1 m above the
+  surface for most pixels, so a short march from the mesh point. The hybrid's
+  saving with a blend becomes starting the march at the mesh rather than
+  skipping it, and how short that march is with a field this flat is the
+  next thing to measure.
+- The bisection's cost was within run-to-run noise (under 0.5 ms).
