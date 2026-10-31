@@ -197,8 +197,10 @@ border, 20 m transition), 1280x720, region mesh only:
 
 - Images match the raymarched scene, bands included; per-pixel shading
   keeps the fractal's fine detail on a 2 m mesh.
-- 0.5 m over 128 m crashes the process (segfault, not yet traced: the mesher
-  or Jolt's collision shape from millions of triangles).
+- 0.5 m over 128 m crashed the process. Traced to the planet's distance
+  jumping across its base radius, which let a region band prove rock that
+  wasn't, so the mesher indexed a vertex it never made; fixed in e9461a4
+  (also on fix/planet-base-radius). It now meshes: 2.56 M triangles, 6.5 s.
 - Most of the triangles are fractal surface the camera can't see; a 512 m
   region at uniform resolution is not how it would ship.
 
