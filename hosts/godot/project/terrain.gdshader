@@ -325,8 +325,16 @@ float ray_cell_step(SdePlanet planet, SdeFractal fractal, vec3 ro, vec3 rd, floa
         cell.exit = -1.0; // clear of every region: no cell needed
         return clear;
     }
-    if (cell.exit < 0.0 || t >= cell.exit)
+    if (cell.exit < 0.0) {
         cell = ray_cell(planet, fractal, ro, rd, t);
+    } else if (t >= cell.exit) {
+        // A step capped at the wall lands on it, where the search can find
+        // either side: the cell just left would then drop that wall (not
+        // ahead of t) and carry the ray past it. Search from just beyond.
+        t = max(t, cell.exit + 0.001 * (1.0 + 0.001 * t));
+        q = ro + rd * t;
+        cell = ray_cell(planet, fractal, ro, rd, t);
+    }
     float world = ray_cell_world(planet, fractal, cell, q, detail);
     // At a wall the cell's world says nothing about the far side: cross it
     // and look again from there (twice more at an edge or corner). The far
