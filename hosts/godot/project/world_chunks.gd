@@ -36,6 +36,7 @@ var _chunks: ManifoldChunks
 var _material := ShaderMaterial.new()
 var _source: Shader
 var _sun_range_before := -1.0
+var _was_shadowing := false
 
 
 func _ready() -> void:
@@ -81,9 +82,12 @@ func _process(_delta: float) -> void:
 			c.visible = not (enabled and mode == Mode.DRAW_ONLY)
 	_chunks.visible = enabled
 	_chunks.set_process(enabled)
-	draw.set_shader_parameter("sun_shadow_maps", shadowing)
-	draw.set_shader_parameter("sun_march_steps", sun_steps if shadowing else 96)
-	draw.set_shader_parameter("sun_march_distance", sun_reach if shadowing else 20000.0)
+	# Only on switching, so the sun's march can be set elsewhere otherwise.
+	if shadowing != _was_shadowing:
+		_was_shadowing = shadowing
+		draw.set_shader_parameter("sun_shadow_maps", shadowing)
+		draw.set_shader_parameter("sun_march_steps", sun_steps if shadowing else 96)
+		draw.set_shader_parameter("sun_march_distance", sun_reach if shadowing else 20000.0)
 	if _sun:
 		draw.set_shader_parameter("sun_direction", _sun.global_basis.z)
 		if shadowing and _sun_range_before < 0.0:
