@@ -2,7 +2,8 @@ extends CharacterBody3D
 ## Walks on a Manifold planet: gravity points at the planet centre, and the
 ## body keeps itself upright against the local "up".
 ##
-## Mouse looks (click to capture, Esc to release), WASD moves, Space jumps,
+## Mouse looks (click to capture, Esc to release), as do the arrow keys
+## (for remote desktops that don't capture the mouse), WASD moves, Space jumps,
 ## left click digs where you look, right click fills. F toggles flying,
 ## through walls: WASD moves where you look, Space and Ctrl rise and sink,
 ## and Shift goes five times faster.
@@ -26,6 +27,7 @@ extends CharacterBody3D
 @export var jump_speed := 5.0
 @export var gravity := 9.8
 @export var mouse_sensitivity := 0.003
+@export var key_look_speed := 1.5 # radians per second, arrow keys
 @export var carve_radius := 3.0
 @export var fly_speed := 20.0
 
@@ -151,6 +153,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		print("chunk shadow maps ", "on" if on else "off")
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_P:
 		_print_camera()
+
+
+func _process(delta: float) -> void:
+	var turn := float(Input.is_physical_key_pressed(KEY_LEFT)) - float(Input.is_physical_key_pressed(KEY_RIGHT))
+	var tilt := float(Input.is_physical_key_pressed(KEY_UP)) - float(Input.is_physical_key_pressed(KEY_DOWN))
+	if turn != 0.0:
+		rotate_object_local(Vector3.UP, turn * key_look_speed * delta)
+	if tilt != 0.0:
+		camera.rotation.x = clampf(camera.rotation.x + tilt * key_look_speed * delta, -1.5, 1.5)
 
 
 func _physics_process(delta: float) -> void:
