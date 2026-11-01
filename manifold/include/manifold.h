@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 10u
+#define MF_API_VERSION 11u
 
 typedef struct mf_context mf_context;
 
@@ -335,6 +335,14 @@ typedef struct mf_mesh_params {
      * iterations mesh faster; the cell size is a good value, as the mesh
      * can't show smaller features anyway. 0 keeps every iteration. */
     float detail;
+    /* Metres, finite. Meshes where the estimate equals this instead of 0:
+     * above 0, a shell around the surface that thin features can't slip
+     * through. The estimate never claims more room than there is, so at
+     * cell_size * sqrt(3) or more every cell holding ground lies wholly
+     * inside the shell; in practice about half a cell already encloses the
+     * presets. The estimate runs under the true distance, so the shell sits
+     * further out than offset metres. 0 meshes the surface itself. */
+    float offset;
 } mf_mesh_params;
 
 /* Read-only view of a mesh, valid until mf_mesh_destroy. */
@@ -367,6 +375,11 @@ typedef struct mf_lod_params {
     uint32_t chunk_cells; /* cells along each side of a chunk; >= 2 */
     uint32_t levels;      /* 1 to MF_MAX_LOD_LEVELS */
     uint32_t radius;      /* chunks from a level's centre to each face of its box; even, 2 to 1024 */
+    /* >= 0: mesh the shell where the estimate equals this many of a level's
+     * cells (mf_mesh_params.offset), so every level encloses the ground by
+     * the same share of its cell size. A raymarcher can start its rays where
+     * they meet the shell. 0 meshes the surface. */
+    float shell_cells;
 } mf_lod_params;
 
 #define MF_MAX_LOD_LEVELS 16u

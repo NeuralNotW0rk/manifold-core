@@ -839,7 +839,7 @@ void evalSdeBatch(const mf_context& ctx, const float3* p, size_t count, float* o
 // box. Then d > h means the box is air and d < -h means it's solid. (Point
 // evaluation can't be used directly: the grid caps |d|, so big boxes would
 // never come out solid once any carve exists.)
-mf_box_class classifyBox(const mf_context& ctx, float3 lo, float3 hi, float detail = 0.0f)
+mf_box_class classifyBox(const mf_context& ctx, float3 lo, float3 hi, float detail = 0.0f, float offset = 0.0f)
 {
     using namespace manifold::sde;
     const float3 c = (lo + hi) * 0.5f;
@@ -900,6 +900,7 @@ mf_box_class classifyBox(const mf_context& ctx, float3 lo, float3 hi, float deta
             d = sdeApplyCarve(d, c, toSde(carve));
     }
 
+    d -= offset;
     if (d > h)
         return MF_BOX_EMPTY;
     if (d < -h)
@@ -976,7 +977,7 @@ void buildMesh(const mf_context& ctx, const mf_mesh_params& params, mf_mesh& mes
                 for (int a = 0; a < 3; ++a)
                     b.hi[a] = std::min(b.lo[a] + kMeshBlock, n[a]);
                 b.cls = classifyBox(ctx, pointAt(b.lo[0], b.lo[1], b.lo[2]), pointAt(b.hi[0], b.hi[1], b.hi[2]),
-                                    params.detail);
+                                    params.detail, params.offset);
                 blockList.push_back(b);
             }
 
@@ -989,7 +990,7 @@ void buildMesh(const mf_context& ctx, const mf_mesh_params& params, mf_mesh& mes
     const auto evalPending = [&] {
         evalSdeBatch(ctx, pendingAt.data(), pendingAt.size(), pendingValues.data(), params.detail);
         for (size_t i = 0; i < pending.size(); ++i)
-            values[pending[i]] = pendingValues[i];
+            values[pending[i]] = pendingValues[i] - params.offset;
         pending.clear();
         pendingAt.clear();
     };
@@ -1338,7 +1339,7 @@ mf_result mf_mesh_region(const mf_context* ctx, const mf_mesh_params* params, mf
     const mf_mesh_params& p = *params;
     const uint64_t cells = uint64_t(p.cells[0]) * p.cells[1] * p.cells[2];
     if (!(p.cell_size > 0.0f) || !isFinite(p.cell_size) || cells == 0 || cells > kMaxMeshCells
-        || !(p.detail >= 0.0f) || !isFinite(p.detail)
+        || !(p.detail >= 0.0f) || !isFinite(p.detail) || !isFinite(p.offset)
         || !isFinite(p.origin[0] + p.origin[1] + p.origin[2])
         || !isFinite(p.cell_size * float(std::max({p.cells[0], p.cells[1], p.cells[2]}))))
         return MF_ERROR_INVALID_ARGUMENT;
@@ -1370,7 +1371,8 @@ namespace {
 
 bool isValid(const mf_lod_params& p)
 {
-    return p.cell_size > 0.0f && isFinite(p.cell_size) && p.chunk_cells >= 2 && p.levels >= 1
+    return p.cell_size > 0.0f && isFinite(p.cell_size) && p.shell_cells >= 0.0f && isFinite(p.shell_cells)
+        && p.chunk_cells >= 2 && p.levels >= 1
         && p.levels <= MF_MAX_LOD_LEVELS && p.radius >= 2 && p.radius % 2 == 0 && p.radius <= 1024
         && double(p.chunk_cells + 1) * (p.chunk_cells + 1) * (p.chunk_cells + 1) <= double(kMaxMeshCells);
 }
@@ -1448,6 +1450,7 @@ mf_result mf_lod_mesh_chunk(const mf_context* ctx, const mf_lod_params* params, 
     }
     p.cell_size = cell;
     p.detail = cell;
+    p.offset = params->shell_cells * cell;
     try {
         auto mesh = std::make_unique<mf_mesh>();
         buildMesh(*ctx, p, *mesh, true);

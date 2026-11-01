@@ -925,6 +925,77 @@ void testMeshTerrain(mf_context* ctx)
     mf_carve_clear(ctx);
 }
 
+// Nearest hit of a ray on a mesh's triangles, by brute force.
+bool rayMesh(const Mesh& mesh, Vec3 o, Vec3 d, float& out)
+{
+    bool hit = false;
+    for (size_t t = 0; t + 2 < mesh.indices.size(); t += 3) {
+        const Vec3 a = mesh.positions[mesh.indices[t]];
+        const Vec3 e1 = mesh.positions[mesh.indices[t + 1]] + a * -1.0f;
+        const Vec3 e2 = mesh.positions[mesh.indices[t + 2]] + a * -1.0f;
+        const Vec3 p = cross(d, e2);
+        const float det = dot(e1, p);
+        if (std::fabs(det) < 1e-12f)
+            continue;
+        const Vec3 s = o + a * -1.0f;
+        const float u = dot(s, p) / det;
+        const Vec3 q = cross(s, e1);
+        const float v = dot(d, q) / det;
+        const float h = dot(e2, q) / det;
+        if (u >= 0.0f && v >= 0.0f && u + v <= 1.0f && h >= 0.0f && (!hit || h < out)) {
+            out = h;
+            hit = true;
+        }
+    }
+    return hit;
+}
+
+// A shell (mesh offset) at a cell's diagonal encloses the ground: rays from
+// outside meet it before the surface, carves included.
+void testMeshShell(mf_context* ctx)
+{
+    const Vec3 up = normalize({0.6f, 0.3f, -1.0f});
+    Vec3 ground;
+    EXPECT(surfacePoint(ctx, up, ground));
+    const mf_carve carve = {{ground.x, ground.y, ground.z}, 3.0f};
+    EXPECT(mf_carve_add(ctx, &carve) == MF_OK);
+    const float cell = 0.5f;
+    const uint32_t cells = 64;
+    const Vec3 origin = ground + Vec3{-16.0f, -16.0f, -16.0f};
+    mf_mesh_params params = {{origin.x, origin.y, origin.z}, cell, {cells, cells, cells}};
+    params.offset = cell * std::sqrt(3.0f);
+    mf_mesh* handle = nullptr;
+    mf_mesh_data data{};
+    EXPECT(mf_mesh_region(ctx, &params, &handle) == MF_OK && mf_mesh_get(handle, &data) == MF_OK);
+    Mesh shell;
+    for (uint32_t i = 0; handle && i < data.vertex_count; ++i)
+        shell.positions.push_back({data.positions[3 * i], data.positions[3 * i + 1], data.positions[3 * i + 2]});
+    if (handle)
+        shell.indices.assign(data.indices, data.indices + data.index_count);
+    mf_mesh_destroy(handle);
+    EXPECT(shell.indices.size() > 1000);
+
+    const Vec3 viewer = ground + up * 8.0f;
+    Rng rng;
+    int hits = 0, late = 0;
+    for (int i = 0; i < 200; ++i) {
+        const Vec3 dir = normalize(rng.direction() + up * -1.2f);
+        float surface = 0.0f, start = 0.0f;
+        if (!mf_raycast(ctx, &viewer.x, &dir.x, 12.0f, &surface))
+            continue;
+        ++hits;
+        late += !rayMesh(shell, viewer, dir, start) || start > surface + 0.01f;
+    }
+    if (late)
+        std::printf("mesh shell: %d of %d rays meet the surface first\n", late, hits);
+    EXPECT(hits > 100);
+    EXPECT(late == 0);
+
+    params.offset = NAN;
+    EXPECT(mf_mesh_region(ctx, &params, &handle) == MF_ERROR_INVALID_ARGUMENT);
+    mf_carve_clear(ctx);
+}
+
 // Level of detail: the chunks around a viewer tile the outermost box, each
 // point in exactly one chunk, and a level's chunks mesh without seams.
 void testLod(const mf_context* ctx)
@@ -953,7 +1024,8 @@ void testLod(const mf_context* ctx)
     EXPECT(mf_lod_chunks(&lod, viewer, chunks.data(), 10, &needed) == MF_ERROR_CAPACITY && needed == count);
     EXPECT(mf_lod_chunks(&lod, viewer, chunks.data(), count, &count) == MF_OK);
     for (const mf_lod_params bad : {mf_lod_params{0.5f, 8, 4, 3}, mf_lod_params{0.5f, 8, 0, 2},
-                                    mf_lod_params{0.0f, 8, 4, 2}, mf_lod_params{0.5f, 1, 4, 2}})
+                                    mf_lod_params{0.0f, 8, 4, 2}, mf_lod_params{0.5f, 1, 4, 2},
+                                    mf_lod_params{0.5f, 8, 4, 2, -1.0f}})
         EXPECT(mf_lod_chunks(&bad, viewer, nullptr, 0, &needed) == MF_ERROR_INVALID_ARGUMENT);
 
     // The outermost box is 4 chunks of 32 m, its centre within 16 m of the
@@ -1911,6 +1983,7 @@ int main(int argc, char** argv)
     testMeshClosedVoid(ctx);
     testMeshInteriorSpacing(ctx);
     testMeshTerrain(ctx);
+    testMeshShell(ctx);
     testMeshSkipsAndRejects(ctx);
     testLod(ctx);
     testCloneAndThreads(ctx);
