@@ -297,6 +297,7 @@ struct RayCell
     uint hash;
     vec3 site; // grid units
     float exit; // metres along the ray where it leaves the cell; < 0: none yet
+    float margin; // metres from the point it was found at to its nearest wall or join
     int mixed; // how many neighbours mix in (at most 3; more are left out)
     uint mix_hash[3];
     vec3 mix_site[3];
@@ -314,6 +315,7 @@ RayCell ray_cell(SdePlanet planet, SdeFractal fractal, vec3 ro, vec3 rd, float t
     vec3 dg = rd / fractal.regionSize;
     float own = dot(c.site, c.site);
     c.exit = 1.0e20;
+    c.margin = 1.0e20;
     c.mixed = 0;
     bool levels = region_levels > 0 && fractal.regionTransition > 0.0;
     float n = float(region_levels);
@@ -338,12 +340,13 @@ RayCell ray_cell(SdePlanet planet, SdeFractal fractal, vec3 ro, vec3 rd, float t
                     if (wall > t)
                         c.exit = min(c.exit, wall);
                 }
-                if (!levels || (alike && sdeRegionFilled(fractal, h) == ownFilled))
-                    continue; // no band, or the same world: no mix
                 // Metres from the ray's point to the wall, and their change
                 // per metre along the ray.
                 float len = length(a);
                 float pd = (0.5 * (dot(s, s) - own) - dot(og + dg * t, a)) / len * fractal.regionSize;
+                c.margin = min(c.margin, abs(pd));
+                if (!levels || (alike && sdeRegionFilled(fractal, h) == ownFilled))
+                    continue; // no band, or the same world: no mix
                 float rate = -dot(rd, a) / len;
                 // Slices from the band's far edge (x 0) to the wall (n / 2).
                 float sx = 0.5 * n - pd / width;
@@ -357,6 +360,10 @@ RayCell ray_cell(SdePlanet planet, SdeFractal fractal, vec3 ro, vec3 rd, float t
                 // The next join the ray meets: joins lie at pd = band / 2 -
                 // k * width for k >= 0, and at the wall.
                 float k = (0.5 * band - pd) / width;
+                if (k < 0.0)
+                    c.margin = min(c.margin, -k * width);
+                else
+                    c.margin = min(c.margin, min(k - floor(k), ceil(k) - k) * width);
                 if (rate < 0.0) {
                     float join = max(0.5 * band - max(floor(k) + 1.0, 0.0) * width, 0.0);
                     c.exit = min(c.exit, t + (join - pd) / rate);
@@ -452,6 +459,24 @@ float ray_cell_step(SdePlanet planet, SdeFractal fractal, vec3 ro, vec3 rd, floa
 float map(vec3 p, float detail)
 {
     return sdeApplyCarveGrid(sdeWorld(world_planet(), world_fractal(), p, detail), p, carve_grid());
+}
+
+// The world for shading around a hit: within the hit's cell (see ray_cell)
+// its own world, with no search for the region; beyond the cell's nearest
+// wall or join, which a sample can cross, the world as map has it.
+struct ShadeCell
+{
+    bool on;
+    RayCell cell;
+    vec3 at;
+};
+
+float shade_map(ShadeCell s, vec3 p, float detail)
+{
+    if (s.on && distance(p, s.at) < s.cell.margin)
+        return sdeApplyCarveGrid(ray_cell_world(world_planet(), world_fractal(), s.cell, p, detail), p,
+                                 carve_grid());
+    return map(p, detail);
 }
 
 // A debug view of the orbit trap at p (material_view 1 to 3): the least
@@ -733,11 +758,11 @@ void palette_mix(PaletteHit near_, PaletteHit far_, vec4 w0, vec4 w1, vec4 w2, o
     normal = normalize(nn);
 }
 
-vec3 sde_normal(vec3 p, float e, float detail)
+vec3 sde_normal(ShadeCell s, vec3 p, float e, float detail)
 {
     vec2 k = vec2(1.0, -1.0);
-    return normalize(k.xyy * map(p + k.xyy * e, detail) + k.yyx * map(p + k.yyx * e, detail)
-                   + k.yxy * map(p + k.yxy * e, detail) + k.xxx * map(p + k.xxx * e, detail));
+    return normalize(k.xyy * shade_map(s, p + k.xyy * e, detail) + k.yyx * shade_map(s, p + k.yyx * e, detail)
+                   + k.yxy * shade_map(s, p + k.yxy * e, detail) + k.xxx * shade_map(s, p + k.xxx * e, detail));
 }
 
 // How enclosed the surface at p is, from 1 (open) down to 0: samples step
@@ -746,14 +771,14 @@ vec3 sde_normal(vec3 p, float e, float detail)
 // Nearer samples count for more. Each sample only needs detail about its
 // own scale, so the outer ones are cheap. Fractals whose estimate runs
 // well under the true distance read a little darker throughout.
-float sde_ao(vec3 p, vec3 n, float radius, float detail)
+float sde_ao(ShadeCell s, vec3 p, vec3 n, float radius, float detail)
 {
     float occluded = 0.0;
     float most = 0.0;
     float weight = 1.0;
     for (int i = 1; i <= 5; i++) {
         float h = radius * float(i) / 5.0;
-        float d = map(p + n * h, max(detail, 0.25 * h));
+        float d = shade_map(s, p + n * h, max(detail, 0.25 * h));
         occluded += (h - max(d, 0.0)) * weight;
         most += h * weight;
         weight *= 0.75;
@@ -766,12 +791,12 @@ float sde_ao(vec3 p, vec3 n, float radius, float detail)
 // share of its distance that's clear. In a narrow passage the normal meets
 // the far wall within metres; in a chamber it runs clear. Pits whose mouths
 // face the normal read as open, though.
-float sde_openness(vec3 p, vec3 n, float detail)
+float sde_openness(ShadeCell s, vec3 p, vec3 n, float detail)
 {
     float open = 0.0;
     float h = 1.0;
     for (int i = 0; i < 5; i++) {
-        float d = map(p + n * h, max(detail, 0.25 * h));
+        float d = shade_map(s, p + n * h, max(detail, 0.25 * h));
         open += clamp(d / h, 0.0, 1.0);
         h *= 3.0;
     }
@@ -869,6 +894,8 @@ void fragment()
     vec3 rd = (mesh_world - ro) / t;
     float steps = 0.0;
     vec3 p = mesh_world;
+    ShadeCell shade;
+    shade.on = false;
 #else
     vec4 view = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, 1.0, 1.0);
     vec3 rd = normalize((INV_VIEW_MATRIX * vec4(normalize(view.xyz / view.w), 0.0)).xyz);
@@ -936,20 +963,26 @@ void fragment()
         discard;
 
     vec3 p = ro + rd * t;
+    // Shading samples around the hit stay in its cell mostly: find it once.
+    ShadeCell shade;
+    shade.on = cells;
+    shade.at = p;
+    if (cells)
+        shade.cell = ray_cell(planet, fractal, p, rd, 0.0);
 #endif
-    vec3 n = sde_normal(p, 0.001 * t + 0.01, footprint * t);
+    vec3 n = sde_normal(shade, p, 0.001 * t + 0.01, footprint * t);
     // The shape's orientation a few metres across, for choosing materials:
     // per pixel, every bump of a fractal would flip the slope and switch
     // material.
     float shape_scale = max(4.0, 0.03 * t);
-    vec3 shape = sde_normal(p, shape_scale, shape_scale);
+    vec3 shape = sde_normal(shade, p, shape_scale, shape_scale);
     // Near occlusion shades crevices; openness and the ray's steps say how
     // enclosed the place is. The fill takes the near term only halfway, so
     // it shades the cave's shape without dimming it all.
     float near = 1.0;
     if (ao_strength > 0.0)
-        near = sde_ao(p, n, max(ao_radius * t, 0.05), footprint * t);
-    float open = sde_openness(p, shape, footprint * t);
+        near = sde_ao(shade, p, n, max(ao_radius * t, 0.05), footprint * t);
+    float open = sde_openness(shade, p, shape, footprint * t);
     float enclosed = 1.0 - step_occlusion * min(steps / 96.0, 1.0);
     if (openness > 0.0)
         enclosed *= mix(1.0, open, openness);
