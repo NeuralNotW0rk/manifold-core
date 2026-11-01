@@ -68,9 +68,33 @@ Not covered: intersect and blend. Mandelbox with intersect at blend 0 and 5
 gave numbers identical to replace at these viewers, so the planet probably
 never reached them. Level seams and the GPU are also untested.
 
-## What would make it pay
+## Inner shell: bracket the hit
 
-- An inner shell (offset `-m`) brackets the hit between two depths, so the
-  last approach could bisect instead of creeping. The earlier GPU bracket
-  attempt was slower (walk cache, divergence); it would need re-measuring.
-- Tighter distance estimates shorten the tail with or without a shell.
+An inner shell (offset `-m`) gives each ray a depth that is surely in
+ground. The check then finds the hit between the two shells with Illinois
+regula falsi ("bracket"), or after 3 sphere steps from the outer shell
+("hybrid"). A hit counts as *wrong* if it lands more than 1 cm plus two hit
+thresholds past the true one.
+
+- **Fractals: it doesn't work.** A fractal's estimate inside rock is divided
+  by the scale its folds built up, so it stays near 0 and never reaches `-m`.
+  Mandelbox, Mausoleum, Snow and Butterweed have no inner shell at any
+  setting tried, and Menger, Sierpinski and Tree only at 0.5 m cells with
+  `k = 0.5`. Where it exists, rays bracket past thin features too small to
+  have an inner shell: Menger's hybrid put 28 of 553 rays 2 to 17 m too far,
+  and Sierpinski's 4 of 282 about 11 m too far.
+- **Planet: it works, mostly.** The hybrid takes 27-32% of the camera's
+  steps, against 60-96% from the outer shell alone. At 0.5 m cells, 5 rays in
+  564 were wrong, by 6-10 cm (termination slack, not skipped ground). At 2 m
+  cells, 96 of 663 were wrong: most by under 25 cm, a few by 16-18 m where a
+  grazing ray clipped a crest thinner than the inner shell. Eight sphere
+  steps instead of three halve those, at 39-44% of the steps. The planet
+  can also just be rasterised (see `planet-mesh.md`), which is cheaper still.
+
+## Conclusion
+
+On fractals, the shell can't shorten the final approach, and that's where
+the steps are. The outer shell alone saves 15-50% of CPU steps. GPU time
+didn't follow step counts in the earlier experiments, so it would have to be
+measured in Godot before it counts as a win. Tighter fractal estimates, or
+fewer evaluations in the last approach, are the levers left.
