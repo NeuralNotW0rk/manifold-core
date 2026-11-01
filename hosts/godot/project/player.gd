@@ -18,7 +18,7 @@ extends CharacterBody3D
 ##
 ## P prints the camera's place and heading as `--camera x,y,z,dx,dy,dz` and
 ## copies it to the clipboard; start with it to fly from exactly that view.
-## C toggles drawing the world as meshes (world_chunks.gd; `--chunks`).
+## C swaps the raymarcher for meshes of the world (world_chunks.gd; `--chunks-only`).
 
 @export var world_path: NodePath
 @export var walk_speed := 6.0
@@ -134,8 +134,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		$Shape.disabled = _flying
 		velocity = Vector3.ZERO
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_C:
+		# Chunks in place of the raymarcher, not beside it: drawing both pays
+		# for both, and the coarser mesh shows through the march.
+		_chunks.only = true
 		_chunks.enabled = not _chunks.enabled
-		print("world chunks ", "on" if _chunks.enabled else "off")
+		print("world chunks ", "on (raymarcher off)" if _chunks.enabled else "off")
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_P:
 		_print_camera()
 
