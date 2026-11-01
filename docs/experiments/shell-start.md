@@ -113,6 +113,55 @@ smooth transitions would be as stuck in the final approach as plain fractals.
 Not yet checked: whether a shell stays outside the ground under a blend, which
 can claim more room than there is.
 
+## Border camera with level-of-detail shells
+
+The scene's world (Mandelbox at the planet's radius, regions at default
+jitter 0.3) and the border camera (`--camera
+-1206.921,1620.154,1554.671,-0.45783,-0.65717,0.59876`, 75 degree vertical
+field of view). A scratchpad `view_check.cpp` meshes the real chunks
+(`mf_lod_chunks`, `mf_lod_mesh_chunk` with `shell_cells`: 0.5 m cells,
+16-cell chunks). It traces 48x27 pixel rays, sky included: a ray that meets
+no shell before leaving the outermost level marches from there to the
+fractal's bound. A ray is late if it hits past the camera march's hit.
+
+**Caps.** Each level meshes only outside the finer level's box, so a coarse
+shell is open where it meets that box. The camera was 3 m from rock, outside
+the level-0 shell but inside every coarser shell (8 to 32 m out). Rays left
+the finer box already inside a coarse shell and met it first where they left
+it, hundreds of metres past the ground (32 of 140 hits at 50 m). The fix: where
+a ray crosses into level L, evaluate L's field (detail = L's cell) at the
+crossing; if it's under L's offset, start there. That's one evaluation per
+level boundary crossed before the first shell face, counted in the steps
+below.
+
+With caps, `k = 1` is safe. A handful of rays end within 2 m of the true hit
+at about 320 m, and one misses outright, but each started *before* the true
+hit. Those are grazing contacts that a march from another start steps past
+(silhouette pixels, not holes). `k = 0.5` is not safe: starts land up to
+374 m past the ground.
+
+CPU steps per pixel, `k = 1`, transitions smooth:
+
+| Transition | From camera | Shells, radius 4 (3.6 k chunks, 0.4 M tris) | Shells, radius 8 (25.6 k chunks, 1.5 M tris) |
+|------------|------|------------|------------|
+| Sharp      | 49.8 | 36.5 (0.73) | 35.7 (0.72) |
+| 50 m       | 43.4 | 19.8 (0.46) | 16.2 (0.37) |
+| 150 m      | 49.0 | 27.3 (0.56) | 17.1 (0.35) |
+
+Most pixels are sky (about 970 to 1170 of 1296), which shells shorten the most
+(150 m: 36 to 10 steps at radius 4). Ground pixels at 150 m: 171 to 144 at
+radius 4, 88 at radius 8. Coarse levels' margins grow with their cells, so
+denser levels (radius 8) keep more of the saving at distance. Meshing took
+3 s (radius 4) and 11-14 s (radius 8) single-threaded for the whole set; a
+host meshes chunks on workers and caches them.
+
+Only the view march's steps are counted. The memory notes put the band's GPU
+cost about equally in the march, shadows and shading, and mixed-band
+evaluations cost about twice a plain one, so the frame-time gain will be well
+under these ratios. Shadow rays start inside the shells, so they would need
+a separate trick: skip from where they leave a shell to the next shell, as
+seen from the sun.
+
 ## Conclusion
 
 On fractals, the shell can't shorten the final approach, and that's where
