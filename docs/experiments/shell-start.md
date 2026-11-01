@@ -91,6 +91,28 @@ thresholds past the true one.
   steps instead of three halve those, at 39-44% of the steps. The planet
   can also just be rasterised (see `planet-mesh.md`), which is cheaper still.
 
+## Smooth transitions: where the extra steps go
+
+A scratchpad `band_check.cpp` places 6 viewers where smoothing moves the
+ground by over 0.5 m. It marches the same rays in a smooth world and the same
+world with sharp joins, filing each step by how far the ray still is from its
+own hit. CPU sphere tracing, steps per ray:
+
+| World (viewers 10 m up)                 | Steps | > 2 m | 0.25-2 m | < 0.25 m |
+|-----------------------------------------|-------|-------|----------|----------|
+| Regions, Mandelbox, 50 m transition     | 62.5  | 37.3  | 17.7     | 7.5      |
+| Same, sharp borders                     | 19.5  | 9.6   | 4.5      | 5.4      |
+| Intersect, Mandelbox 4x, blend 5 m      | 156.0 | 98.5  | 45.0     | 12.5     |
+| Same, blend 0                           | 33.6  | 16.0  | 8.9      | 8.7      |
+| Intersect, Butterweed 4x, blend 5 m     | 128.8 | 86.8  | 33.0     | 9.0      |
+| Same, blend 0                           | 33.7  | 16.2  | 8.9      | 8.6      |
+
+Smoothing barely changes the last 25 cm. Most of what it adds is more than
+2 m from the hit, the part a shell skips. That runs against the guess that
+smooth transitions would be as stuck in the final approach as plain fractals.
+Not yet checked: whether a shell stays outside the ground under a blend, which
+can claim more room than there is.
+
 ## Conclusion
 
 On fractals, the shell can't shorten the final approach, and that's where
