@@ -18,7 +18,8 @@ extends CharacterBody3D
 ##
 ## P prints the camera's place and heading as `--camera x,y,z,dx,dy,dz` and
 ## copies it to the clipboard; start with it to fly from exactly that view.
-## C swaps the raymarcher for meshes of the world (world_chunks.gd; `--chunks-only`).
+## C swaps the raymarcher for meshes of the world (world_chunks.gd; `--chunks-only`);
+## H has them shadow the raymarched world instead (`--chunks-shadow`).
 
 @export var world_path: NodePath
 @export var walk_speed := 6.0
@@ -67,6 +68,9 @@ func _ready() -> void:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	_chunks = preload("res://world_chunks.gd").new()
 	_chunks.world_path = world.get_path()
+	var sun_node := get_node_or_null("../Sun")
+	if sun_node:
+		_chunks.sun_path = sun_node.get_path()
 	get_parent().add_child.call_deferred(_chunks)
 	# FSR2 and TAA keep each pixel's history, which the raymarcher's surface
 	# needs readying for (see RaymarchMotion).
@@ -136,9 +140,15 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_C:
 		# Chunks in place of the raymarcher, not beside it: drawing both pays
 		# for both, and the coarser mesh shows through the march.
-		_chunks.only = true
-		_chunks.enabled = not _chunks.enabled
-		print("world chunks ", "on (raymarcher off)" if _chunks.enabled else "off")
+		var on: bool = not (_chunks.enabled and _chunks.mode == _chunks.Mode.DRAW_ONLY)
+		_chunks.mode = _chunks.Mode.DRAW_ONLY
+		_chunks.enabled = on
+		print("world chunks ", "on (raymarcher off)" if on else "off")
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_H:
+		var on: bool = not (_chunks.enabled and _chunks.mode == _chunks.Mode.SHADOW)
+		_chunks.mode = _chunks.Mode.SHADOW
+		_chunks.enabled = on
+		print("chunk shadow maps ", "on" if on else "off")
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_P:
 		_print_camera()
 

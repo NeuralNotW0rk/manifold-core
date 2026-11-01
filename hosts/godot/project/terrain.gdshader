@@ -88,6 +88,19 @@ uniform float step_occlusion = 0.8;
 uniform float openness = 0.0;
 uniform float sun_shadows = 1.0;
 uniform float shadow_softness = 48.0;
+// With the world's meshes casting into Godot's shadow maps (world_chunks.gd's
+// shadow mode), the sun's march toward it need only cover what the maps
+// can't: fine detail and contact shadows near the surface. It then stops
+// after sun_march_steps steps or sun_march_distance metres and leaves the
+// rest to the maps, and a pixel the maps already have in shadow skips it.
+uniform bool sun_shadow_maps = false;
+uniform int sun_march_steps = 96;
+uniform float sun_march_distance = 20000.0;
+// Toward the sun, in world space (world_chunks.gd sets it). The maps are
+// read where the march stopped, sun_march_distance out toward the sun, so
+// they speak only for what lies beyond it: a mesh a little off the surface
+// can't shadow the surface itself (no acne).
+uniform vec3 sun_direction = vec3(0.0, 1.0, 0.0);
 uniform float ao_light_affect = 0.5;
 // A soft light that travels with the viewer and reveals the shape around
 // it: its strength is the occlusion above (so open surfaces catch it and
@@ -720,7 +733,8 @@ float sde_sun(vec3 p, vec3 dir, float detail, float softness)
     float omega = relax;
     float last = 0.0;
     float stride = 0.0;
-    for (int i = 0; i < 96; i++) {
+    float reach = min(max_distance, sun_march_distance);
+    for (int i = 0; i < sun_march_steps; i++) {
         float world;
         float from = s;
         if (cells)
@@ -750,14 +764,16 @@ float sde_sun(vec3 p, vec3 dir, float detail, float softness)
         }
         last = d;
         stride = d * omega;
-        if (s + stride >= max_distance || (cell.exit > 0.0 && s + stride > cell.exit))
+        if (s + stride >= reach || (cell.exit > 0.0 && s + stride > cell.exit))
             stride = d;
         s += stride;
         omega = relax;
-        if (s > max_distance)
+        if (s > reach)
             return clamp(lit, 0.0, 1.0);
     }
-    return 0.0;
+    // Out of steps: still among rock, nearly always deep in a cave. With
+    // shadow maps, though, the march was cut short on purpose; they decide.
+    return sun_shadow_maps ? clamp(lit, 0.0, 1.0) : 0.0;
 }
 
 #ifdef MESHED
@@ -926,6 +942,8 @@ void fragment()
     // in front of the camera; LIGHT_VERTEX moves that to the raymarched hit.
     vec4 view_hit = VIEW_MATRIX * vec4(p, 1.0);
     LIGHT_VERTEX = view_hit.xyz;
+    if (sun_shadow_maps)
+        LIGHT_VERTEX = (VIEW_MATRIX * vec4(p + sun_direction * sun_march_distance, 1.0)).xyz;
     vec4 clip = PROJECTION_MATRIX * view_hit;
     DEPTH = clip.z / clip.w;
     // Fully opaque, but drawn as transparent (see render_mode) so the march
@@ -944,6 +962,9 @@ void light()
 #else
     bool sdf_shadows = true;
 #endif
+    // In shadow on the maps already (ATTENUATION carries them): no march.
+    if (sun_shadow_maps && LIGHT_IS_DIRECTIONAL && ATTENUATION < 0.01)
+        sdf_shadows = false;
     if (sdf_shadows && LIGHT_IS_DIRECTIONAL && sun_shadows > 0.0 && dot(NORMAL, LIGHT) > 0.0) {
         vec3 dir = normalize((INV_VIEW_MATRIX * vec4(LIGHT, 0.0)).xyz);
         vec3 start = hit_world + hit_normal * (0.002 * hit_t + 0.02);

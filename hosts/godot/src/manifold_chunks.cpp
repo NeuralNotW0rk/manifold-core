@@ -206,8 +206,7 @@ void ManifoldChunks::install(const Job& job)
     auto* instance = memnew(godot::MeshInstance3D);
     instance->set_mesh(mesh);
     instance->set_material_override(material_);
-    instance->set_cast_shadows_setting(cast_shadows_ ? godot::GeometryInstance3D::SHADOW_CASTING_SETTING_ON
-                                                     : godot::GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+    instance->set_cast_shadows_setting(godot::GeometryInstance3D::ShadowCastingSetting(cast_shadow_));
     add_child(instance, false, INTERNAL_MODE_FRONT);
     entry.instance = instance;
     entry.triangles = job.indices.size() / 3;
@@ -254,13 +253,12 @@ void ManifoldChunks::set_material(const godot::Ref<godot::Material>& material)
             entry.instance->set_material_override(material_);
 }
 
-void ManifoldChunks::set_cast_shadows(bool cast)
+void ManifoldChunks::set_cast_shadow(int setting)
 {
-    cast_shadows_ = cast;
+    cast_shadow_ = std::clamp(setting, 0, int(godot::GeometryInstance3D::SHADOW_CASTING_SETTING_SHADOWS_ONLY));
     for (auto& [key, entry] : entries_)
         if (entry.instance)
-            entry.instance->set_cast_shadows_setting(cast ? godot::GeometryInstance3D::SHADOW_CASTING_SETTING_ON
-                                                          : godot::GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+            entry.instance->set_cast_shadows_setting(godot::GeometryInstance3D::ShadowCastingSetting(cast_shadow_));
 }
 
 void ManifoldChunks::_bind_methods()
@@ -283,8 +281,8 @@ void ManifoldChunks::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_radius"), &ManifoldChunks::get_radius);
     ClassDB::bind_method(D_METHOD("set_material", "material"), &ManifoldChunks::set_material);
     ClassDB::bind_method(D_METHOD("get_material"), &ManifoldChunks::get_material);
-    ClassDB::bind_method(D_METHOD("set_cast_shadows", "cast"), &ManifoldChunks::set_cast_shadows);
-    ClassDB::bind_method(D_METHOD("get_cast_shadows"), &ManifoldChunks::get_cast_shadows);
+    ClassDB::bind_method(D_METHOD("set_cast_shadow", "setting"), &ManifoldChunks::set_cast_shadow);
+    ClassDB::bind_method(D_METHOD("get_cast_shadow"), &ManifoldChunks::get_cast_shadow);
     ClassDB::bind_method(D_METHOD("get_wanted_count"), &ManifoldChunks::get_wanted_count);
     ClassDB::bind_method(D_METHOD("get_drawn_count"), &ManifoldChunks::get_drawn_count);
     ClassDB::bind_method(D_METHOD("get_pending_count"), &ManifoldChunks::get_pending_count);
@@ -306,7 +304,9 @@ void ManifoldChunks::_bind_methods()
                  "get_radius");
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", godot::PROPERTY_HINT_RESOURCE_TYPE, "Material"),
                  "set_material", "get_material");
-    ADD_PROPERTY(PropertyInfo(Variant::BOOL, "cast_shadows"), "set_cast_shadows", "get_cast_shadows");
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "cast_shadow", godot::PROPERTY_HINT_ENUM,
+                              "Off,On,Double-Sided,Shadows Only"),
+                 "set_cast_shadow", "get_cast_shadow");
 }
 
 } // namespace manifold_godot

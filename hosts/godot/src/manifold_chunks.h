@@ -55,8 +55,10 @@ public:
     // Drawn on every chunk, as its material_override.
     void set_material(const godot::Ref<godot::Material>& material);
     godot::Ref<godot::Material> get_material() const { return material_; }
-    void set_cast_shadows(bool cast);
-    bool get_cast_shadows() const { return cast_shadows_; }
+    // GeometryInstance3D.cast_shadow for every chunk: 3 (shadows only) lets
+    // them shadow a raymarched world without being drawn.
+    void set_cast_shadow(int setting);
+    int get_cast_shadow() const { return cast_shadow_; }
 
     // Chunks wanted around the viewer, those drawn (non-empty and built),
     // still to build, and their triangles.
@@ -99,7 +101,7 @@ private:
     godot::NodePath viewer_path_;
     mf_lod_params lod_{1.0f, 16, 7, 2};
     godot::Ref<godot::Material> material_;
-    bool cast_shadows_ = true;
+    int cast_shadow_ = godot::GeometryInstance3D::SHADOW_CASTING_SETTING_ON;
 
     mf_context* snapshot_ = nullptr; // shared, read only, by every job
     uint64_t snapshot_version_ = 0;
