@@ -806,7 +806,7 @@ void evalRegionsBatch(const mf_context& ctx, const float3* p, size_t count, floa
                 d = sdeRegionDistance(fractal, nearJobs[n.job].frame, pt.planet, nearJobs[n.job].d);
             s = sdeRegionSumAdd(s, n.b, halfBand, d);
         }
-        out[i] = sdeRegionSumFinish(fractal, pt.r, sdeRegionSumBeyond(s, pt.beyond), pt.own);
+        out[i] = sdeRegionSumFinish(fractal, pt.r, sdeRegionSumBeyond(s, pt.beyond), pt.own, 0.0f);
         if (pt.clear > 0.0f)
             out[i] = std::max(out[i], pt.clear);
     }

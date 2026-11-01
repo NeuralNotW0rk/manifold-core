@@ -17,6 +17,18 @@
 #ifndef SDE_WORLD_H
 #define SDE_WORLD_H
 
+// Experimental: region weights in steps instead of smooth. 0: smooth (see
+// sdeRegionWeight). n > 0: the band is cut into n slices of equal width and
+// constant mix, (i + 1) / (n + 1) of the far region in slice i, with sharp
+// joins between them; 1 is a constant 50/50 band, 3 goes 0.25, 0.5, 0.75.
+// Slices are measured from the flat walls between sites, so with no warp
+// their joins are planes too. A host may define it before including this
+// file, as an expression (Godot's shader maps it to a uniform); the CPU
+// uses 0.
+#ifndef SDE_REGION_LEVELS
+#define SDE_REGION_LEVELS 0u
+#endif
+
 // Rays outside the bound sphere by more than this fraction of its radius
 // take the distance to it and skip the iterations.
 SDE_CONST float kSdeFractalBoundSkip = 0.01f;
@@ -446,6 +458,7 @@ struct SdeRegionSum
     uint count;     // how many there are
     uint signs;     // bit 0: some d < 0; bit 1: some d >= 0
     float beyond;   // least b (see sdeRegionSumAdd) of any other region that differs
+    float edge;     // with SDE_REGION_LEVELS, least metres (before the warp's stretch) to a slice join
 };
 
 SDE_FN SdeRegionSum sdeRegionSumStart()
@@ -459,6 +472,7 @@ SDE_FN SdeRegionSum sdeRegionSumStart()
     s.count = 0u;
     s.signs = 0u;
     s.beyond = 1.0e20f;
+    s.edge = 1.0e20f;
     return s;
 }
 
@@ -466,7 +480,26 @@ SDE_FN SdeRegionSum sdeRegionSumStart()
 // d; only regions with b < 2 * halfBand are added.
 SDE_FN SdeRegionSum sdeRegionSumAdd(SdeRegionSum s, float b, float halfBand, float d)
 {
-    if (b < halfBand) {
+    if (SDE_REGION_LEVELS > 0u && s.count > 0u) {
+        // Here b is the distance to the wall itself (see sdeRegionsWalk).
+        // x counts slices from the band's far edge (0) to the wall (n / 2);
+        // slice i holds this region at mix m = (i + 1) / (n + 1) against the
+        // own region (whose weight stays 1), so u = m / (1 - m).
+        float n = float(SDE_REGION_LEVELS);
+        float x = 0.5f * n - b * n / (2.0f * halfBand);
+        float edge = -x;
+        if (x >= 0.0f) {
+            float i = floor(x);
+            edge = x - i;
+            if (i + 1.0f <= 0.5f * n)
+                edge = min(edge, i + 1.0f - x); // with n even, the wall is a join too
+            float m = (i + 1.0f) / (n + 1.0f);
+            float w = m / (1.0f - m);
+            s.weights += w;
+            s.weighted += w * d;
+        }
+        s.edge = min(s.edge, edge * 2.0f * halfBand / n);
+    } else if (b < halfBand) {
         float w = sdeRegionWeight(b, halfBand);
         s.weights += w;
         s.weighted += w * d;
@@ -508,12 +541,14 @@ SDE_FN SdeRegionSum sdeRegionSumBeyond(SdeRegionSum s, float b)
 //     slope is then at most 1 + n g (hi - lo), and hi - lo grows by at most
 //     2 per metre, so F can't reach zero before s r + k r^2 = |F|, where
 //     k = n g and s = 1 + k (hi - lo).
-SDE_FN float sdeRegionSumFinish(SdeFractal fractal, SdeRegionQuery r, SdeRegionSum s, float own)
+SDE_FN float sdeRegionSumFinish(SdeFractal fractal, SdeRegionQuery r, SdeRegionSum s, float own, float cross)
 {
     float halfBand = sdeRegionHalfBand(fractal);
     float stretch = sdeRegionStretch(fractal);
     float f = s.weighted / s.weights;
     float k = float(s.count - 1u) * (3.0f / fractal.regionTransition);
+    if (SDE_REGION_LEVELS > 0u)
+        k = 0.0f; // weights are constant within a slice
     float sl = 1.0f + k * (s.hi - s.lo);
     float inner = 2.0f * abs(f) / (sl + sqrt(sl * sl + 4.0f * k * abs(f)));
     if (s.signs != 3u)
@@ -526,6 +561,12 @@ SDE_FN float sdeRegionSumFinish(SdeFractal fractal, SdeRegionQuery r, SdeRegionS
     }
     float reach = (min(s.beyond, r.unsearched) - halfBand) / stretch;
     float d = min(ownStep, max(toBand, min(inner, reach)));
+    if (SDE_REGION_LEVELS > 0u) {
+        // b changes by at most 1 per metre after the warp, so no step
+        // crosses a slice join; within cross of one, step past it (a join
+        // with rock beyond is that rock's face, up to cross too far).
+        d = min(d, max(s.edge / stretch, cross));
+    }
     if (f < 0.0f)
         return -d;
     return d;
@@ -727,7 +768,7 @@ SDE_FN SdeWorldWalk sdeRegionsWalk(SdePlanet planet, SdeFractal fractal, float3 
         return w;
     }
     if (r.apart >= 2.0f * halfBand) {
-        w.distance = sdeRegionSumFinish(fractal, r, sdeRegionSumBeyond(s, r.apart), own);
+        w.distance = sdeRegionSumFinish(fractal, r, sdeRegionSumBeyond(s, r.apart), own, 0.0f);
         return w;
     }
 
@@ -763,7 +804,8 @@ SDE_FN SdeWorldWalk sdeRegionsWalk(SdePlanet planet, SdeFractal fractal, float3 
             m = second;
         else if (k > 1u)
             m = sdeRegionMemberAt(fractal, r, frame.filled, k);
-        SdeFractalFrame other = sdeRegionFrame(planet, fractal, m.h, sdeRegionSite(fractal, m.ix, m.iy, m.iz, m.h));
+        float3 memberSite = sdeRegionSite(fractal, m.ix, m.iy, m.iz, m.h);
+        SdeFractalFrame other = sdeRegionFrame(planet, fractal, m.h, memberSite);
         if (havePlanet == 0u && sdeRegionUsesPlanet(fractal, other) == 1u) {
             a = sdePlanet(planet, p);
             havePlanet = 1u;
@@ -771,9 +813,19 @@ SDE_FN SdeWorldWalk sdeRegionsWalk(SdePlanet planet, SdeFractal fractal, float3 
         float c = 0.0f;
         if (other.filled == 1u)
             c = sdeFractalIn(fractal, other, p, detail);
-        s = sdeRegionSumAdd(s, m.b, halfBand, sdeRegionDistance(fractal, other, a, c));
+        float b = m.b;
+        if (SDE_REGION_LEVELS > 0u) {
+            // Slices go by the distance to the wall halfway between the
+            // sites (at least b), so that their joins are flat.
+            float3 across = memberSite - ownSite;
+            float3 toMid = r.q - 0.5f * (ownSite + memberSite);
+            b = -dot(toMid, across) / max(sqrt(dot(across, across)), 1.0e-6f) * fractal.regionSize;
+        }
+        s = sdeRegionSumAdd(s, b, halfBand, sdeRegionDistance(fractal, other, a, c));
     }
-    w.distance = sdeRegionSumFinish(fractal, r, s, own);
+    // Steps cross slice joins once within twice a detail (more than a hit
+    // threshold for the raymarcher's view and sun rays) of one.
+    w.distance = sdeRegionSumFinish(fractal, r, s, own, 2.0f * detail + 0.01f);
     return w;
 }
 

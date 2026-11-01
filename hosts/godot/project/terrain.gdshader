@@ -253,6 +253,10 @@ SDE_FN SdeOrbitTrap sdeFractalTrap(SdeFractal fractal, vec3 origin, float detail
 }
 // MANIFOLD_FRACTAL_END
 
+// Experimental: band weights in steps (see SDE_REGION_LEVELS in
+// sde_world.h). 0 keeps them smooth; 1 is a constant 50/50 band.
+uniform int region_levels = 0;
+#define SDE_REGION_LEVELS uint(region_levels)
 #include "res://shared/sde_world.gdshaderinc"
 
 SdePlanet world_planet()
@@ -283,11 +287,20 @@ SdeCarveGrid carve_grid()
 // them cell by cell: search once for the cell it's in, intersect the ray with
 // the walls toward the 26 neighbouring cubes' sites, and march that cell's
 // world alone up to where the ray leaves it.
+//
+// With region_levels and no warp, bands are slices of constant mix whose
+// joins are planes parallel to the walls (see SDE_REGION_LEVELS), so a cell
+// is also cut at those joins: within one, each neighbour mixes in at a fixed
+// weight, and a constant-weight mean steps as freely as its worlds do.
 struct RayCell
 {
     uint hash;
     vec3 site; // grid units
     float exit; // metres along the ray where it leaves the cell; < 0: none yet
+    int mixed; // how many neighbours mix in (at most 3; more are left out)
+    uint mix_hash[3];
+    vec3 mix_site[3];
+    float mix_weight[3]; // against the own region's 1
 };
 
 RayCell ray_cell(SdePlanet planet, SdeFractal fractal, vec3 ro, vec3 rd, float t)
@@ -301,22 +314,56 @@ RayCell ray_cell(SdePlanet planet, SdeFractal fractal, vec3 ro, vec3 rd, float t
     vec3 dg = rd / fractal.regionSize;
     float own = dot(c.site, c.site);
     c.exit = 1.0e20;
+    c.mixed = 0;
+    bool levels = region_levels > 0 && fractal.regionTransition > 0.0;
+    float n = float(region_levels);
+    float band = fractal.regionTransition;
+    float width = band / max(n, 1.0);
+    uint ownFilled = sdeRegionFilled(fractal, c.hash);
+    bool alike = sdeRegionCopiesAlike(fractal) == 1u;
     for (int x = r.ix - 1; x <= r.ix + 1; x++)
         for (int y = r.iy - 1; y <= r.iy + 1; y++)
             for (int z = r.iz - 1; z <= r.iz + 1; z++) {
                 if (x == r.ix && y == r.iy && z == r.iz)
                     continue;
-                vec3 s = sdeRegionSite(fractal, x, y, z, sdeRegionHash(fractal, x, y, z));
+                uint h = sdeRegionHash(fractal, x, y, z);
+                vec3 s = sdeRegionSite(fractal, x, y, z, h);
                 vec3 a = s - c.site;
                 float toward = dot(dg, a);
-                if (toward <= 0.0)
-                    continue;
                 // The wall: points q with dot(q, a) = (|s|^2 - |site|^2) / 2.
                 // One already behind is rounding at a wall the search put
                 // us inside of: trust the search.
-                float wall = (0.5 * (dot(s, s) - own) - dot(og, a)) / toward;
-                if (wall > t)
-                    c.exit = min(c.exit, wall);
+                if (toward > 0.0) {
+                    float wall = (0.5 * (dot(s, s) - own) - dot(og, a)) / toward;
+                    if (wall > t)
+                        c.exit = min(c.exit, wall);
+                }
+                if (!levels || (alike && sdeRegionFilled(fractal, h) == ownFilled))
+                    continue; // no band, or the same world: no mix
+                // Metres from the ray's point to the wall, and their change
+                // per metre along the ray.
+                float len = length(a);
+                float pd = (0.5 * (dot(s, s) - own) - dot(og + dg * t, a)) / len * fractal.regionSize;
+                float rate = -dot(rd, a) / len;
+                // Slices from the band's far edge (x 0) to the wall (n / 2).
+                float sx = 0.5 * n - pd / width;
+                if (sx >= 0.0 && c.mixed < 3) {
+                    float m = (floor(sx) + 1.0) / (n + 1.0);
+                    c.mix_hash[c.mixed] = h;
+                    c.mix_site[c.mixed] = s;
+                    c.mix_weight[c.mixed] = m / (1.0 - m);
+                    c.mixed++;
+                }
+                // The next join the ray meets: joins lie at pd = band / 2 -
+                // k * width for k >= 0, and at the wall.
+                float k = (0.5 * band - pd) / width;
+                if (rate < 0.0) {
+                    float join = max(0.5 * band - max(floor(k) + 1.0, 0.0) * width, 0.0);
+                    c.exit = min(c.exit, t + (join - pd) / rate);
+                } else if (rate > 0.0 && ceil(k) - 1.0 >= 0.0) {
+                    float join = 0.5 * band - (ceil(k) - 1.0) * width;
+                    c.exit = min(c.exit, t + (join - pd) / rate);
+                }
             }
     return c;
 }
@@ -324,20 +371,41 @@ RayCell ray_cell(SdePlanet planet, SdeFractal fractal, vec3 ro, vec3 rd, float t
 float ray_cell_world(SdePlanet planet, SdeFractal fractal, RayCell c, vec3 p, float detail)
 {
     SdeFractalFrame f = sdeRegionFrame(planet, fractal, c.hash, c.site);
+    bool havePlanet = false;
     float a = 0.0;
-    if (sdeRegionUsesPlanet(fractal, f) == 1u)
+    if (sdeRegionUsesPlanet(fractal, f) == 1u) {
         a = sdePlanet(planet, p);
+        havePlanet = true;
+    }
     float copy = 0.0;
     if (f.filled == 1u)
         copy = sdeFractalIn(fractal, f, p, detail);
-    return sdeRegionDistance(fractal, f, a, copy);
+    float world = sdeRegionDistance(fractal, f, a, copy);
+    if (c.mixed == 0)
+        return world;
+    float weighted = world;
+    float weights = 1.0;
+    for (int k = 0; k < c.mixed; k++) {
+        SdeFractalFrame g = sdeRegionFrame(planet, fractal, c.mix_hash[k], c.mix_site[k]);
+        if (!havePlanet && sdeRegionUsesPlanet(fractal, g) == 1u) {
+            a = sdePlanet(planet, p);
+            havePlanet = true;
+        }
+        float gc = 0.0;
+        if (g.filled == 1u)
+            gc = sdeFractalIn(fractal, g, p, detail);
+        weighted += c.mix_weight[k] * sdeRegionDistance(fractal, g, a, gc);
+        weights += c.mix_weight[k];
+    }
+    return weighted / weights;
 }
 
-// Whether rays can walk cells (see ray_cell): sharp borders, no warp.
+// Whether rays can walk cells (see ray_cell): no warp, and sharp borders or
+// bands in slices.
 bool ray_cells_on(SdeFractal fractal)
 {
-    return region_traverse && fractal.stepCount != 0u && fractal.regions != 0u && fractal.regionTransition <= 0.0
-           && fractal.regionWarp <= 0.0;
+    return region_traverse && fractal.stepCount != 0u && fractal.regions != 0u
+           && (fractal.regionTransition <= 0.0 || region_levels > 0) && fractal.regionWarp <= 0.0;
 }
 
 // The world's distance at ro + rd * t for a ray walking cells, before carves:
