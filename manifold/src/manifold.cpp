@@ -950,8 +950,10 @@ float3 sdeNormal(const mf_context& ctx, float3 p, const float samples[4])
 
 // Surface Nets: one vertex per cell the surface crosses, at the mean of its
 // edge crossings, and one quad per grid edge the surface crosses, joining the
-// four cells around that edge.
-void buildMesh(const mf_context& ctx, const mf_mesh_params& params, mf_mesh& mesh)
+// four cells around that edge. With shareLast, edges starting in the last
+// layer of cells along their own axis are left out: a region one cell larger
+// than a chunk then meshes exactly the edges its neighbours don't.
+void buildMesh(const mf_context& ctx, const mf_mesh_params& params, mf_mesh& mesh, bool shareLast = false)
 {
     const uint32_t n[3] = {params.cells[0], params.cells[1], params.cells[2]};
     const size_t pts[3] = {size_t(n[0]) + 1, size_t(n[1]) + 1, size_t(n[2]) + 1};
@@ -1170,6 +1172,8 @@ void buildMesh(const mf_context& ctx, const mf_mesh_params& params, mf_mesh& mes
             const int b = (a + 1) % 3, c = (a + 2) % 3;
             if (cell[b] == 0 || cell[c] == 0)
                 continue; // the edge lies on the region boundary
+            if (shareLast && cell[a] + 1 == n[a])
+                continue; // the next chunk's
             uint32_t end[3] = {cell[0], cell[1], cell[2]};
             ++end[a];
             const float v1 = values[pointIndex(end[0], end[1], end[2])];
@@ -1369,6 +1373,98 @@ mf_result mf_mesh_get(const mf_mesh* mesh, mf_mesh_data* out_data)
 void mf_mesh_destroy(mf_mesh* mesh)
 {
     delete mesh;
+}
+
+namespace {
+
+bool isValid(const mf_lod_params& p)
+{
+    return p.cell_size > 0.0f && isFinite(p.cell_size) && p.chunk_cells >= 2 && p.levels >= 1
+        && p.levels <= MF_MAX_LOD_LEVELS && p.radius >= 2 && p.radius % 2 == 0 && p.radius <= 1024
+        && double(p.chunk_cells + 1) * (p.chunk_cells + 1) * (p.chunk_cells + 1) <= double(kMaxMeshCells);
+}
+
+double chunkSize(const mf_lod_params& p, int level)
+{
+    return std::ldexp(double(p.cell_size) * p.chunk_cells, level);
+}
+
+// Level `level`'s box centre, in that level's chunks along one axis. Centred
+// on the next coarser level's chunk grid (an even coordinate here), a box of
+// 2 * radius chunks lies inside the coarser box and its faces fall on that
+// box's chunk faces; the coarsest just rounds.
+int64_t levelCentre(const mf_lod_params& p, int level, double viewer)
+{
+    if (level + 1 == int(p.levels))
+        return int64_t(std::floor(viewer / chunkSize(p, level) + 0.5));
+    return 2 * int64_t(std::floor(viewer / chunkSize(p, level + 1) + 0.5));
+}
+
+} // namespace
+
+mf_result mf_lod_chunks(const mf_lod_params* params, const float viewer[3], mf_chunk* out_chunks, uint32_t capacity,
+                        uint32_t* out_count)
+{
+    if (!params || !viewer || !out_count || !isValid(*params) || (capacity > 0 && !out_chunks)
+        || !isFinite(viewer[0]) || !isFinite(viewer[1]) || !isFinite(viewer[2]))
+        return MF_ERROR_INVALID_ARGUMENT;
+    const int64_t n = params->radius;
+    uint64_t count = 0;
+    for (int level = 0; level < int(params->levels); ++level) {
+        int64_t c[3], hole[3];
+        for (int a = 0; a < 3; ++a) {
+            c[a] = levelCentre(*params, level, viewer[a]);
+            // The finer box, in this level's chunks: centred on this level's
+            // grid, half as many chunks across.
+            hole[a] = level > 0 ? levelCentre(*params, level - 1, viewer[a]) / 2 : 0;
+        }
+        for (int64_t z = c[2] - n; z < c[2] + n; ++z)
+            for (int64_t y = c[1] - n; y < c[1] + n; ++y)
+                for (int64_t x = c[0] - n; x < c[0] + n; ++x) {
+                    if (level > 0 && std::abs(2 * (x - hole[0]) + 1) < n && std::abs(2 * (y - hole[1]) + 1) < n
+                        && std::abs(2 * (z - hole[2]) + 1) < n)
+                        continue; // inside the finer box
+                    if (x < INT32_MIN || x > INT32_MAX || y < INT32_MIN || y > INT32_MAX || z < INT32_MIN
+                        || z > INT32_MAX)
+                        return MF_ERROR_INVALID_ARGUMENT;
+                    if (count < capacity)
+                        out_chunks[count] = {level, int32_t(x), int32_t(y), int32_t(z)};
+                    ++count;
+                }
+    }
+    *out_count = static_cast<uint32_t>(std::min<uint64_t>(count, UINT32_MAX));
+    return count > capacity && (capacity > 0 || out_chunks) ? MF_ERROR_CAPACITY : MF_OK;
+}
+
+mf_result mf_lod_mesh_chunk(const mf_context* ctx, const mf_lod_params* params, const mf_chunk* chunk,
+                            mf_mesh** out_mesh)
+{
+    if (!out_mesh)
+        return MF_ERROR_INVALID_ARGUMENT;
+    *out_mesh = nullptr;
+    if (!ctx || !params || !chunk || !isValid(*params) || chunk->level < 0 || chunk->level >= int32_t(params->levels))
+        return MF_ERROR_INVALID_ARGUMENT;
+    // The chunk's cells and one more layer along each axis: the edges whose
+    // quads need the cells on both sides of a chunk face are then this
+    // chunk's, and the rest of the extra layer's are the neighbour's.
+    const double size = chunkSize(*params, chunk->level);
+    const float cell = float(std::ldexp(double(params->cell_size), chunk->level));
+    mf_mesh_params p = {};
+    const int32_t at[3] = {chunk->x, chunk->y, chunk->z};
+    for (int a = 0; a < 3; ++a) {
+        p.origin[a] = float(double(at[a]) * size);
+        p.cells[a] = params->chunk_cells + 1;
+    }
+    p.cell_size = cell;
+    p.detail = cell;
+    try {
+        auto mesh = std::make_unique<mf_mesh>();
+        buildMesh(*ctx, p, *mesh, true);
+        *out_mesh = mesh.release();
+    } catch (const std::bad_alloc&) {
+        return MF_ERROR_OUT_OF_MEMORY;
+    }
+    return MF_OK;
 }
 
 mf_box_class mf_classify_box(const mf_context* ctx, const float box_min[3], const float box_max[3])

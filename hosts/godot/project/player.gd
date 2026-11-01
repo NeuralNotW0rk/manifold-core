@@ -18,6 +18,7 @@ extends CharacterBody3D
 ##
 ## P prints the camera's place and heading as `--camera x,y,z,dx,dy,dz` and
 ## copies it to the clipboard; start with it to fly from exactly that view.
+## C toggles drawing the world as meshes (world_chunks.gd; `--chunks`).
 
 @export var world_path: NodePath
 @export var walk_speed := 6.0
@@ -38,6 +39,7 @@ var _mound_from := Vector3.ZERO
 var _mound_before := 0.0
 var _flying := false
 var _spawned := false
+var _chunks: Node # world_chunks.gd
 
 
 func _ready() -> void:
@@ -63,6 +65,9 @@ func _ready() -> void:
 		_spawn()
 	if not _selftest:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	_chunks = preload("res://world_chunks.gd").new()
+	_chunks.world_path = world.get_path()
+	get_parent().add_child.call_deferred(_chunks)
 	# FSR2 and TAA keep each pixel's history, which the raymarcher's surface
 	# needs readying for (see RaymarchMotion).
 	var viewport := get_viewport()
@@ -128,6 +133,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		_flying = not _flying
 		$Shape.disabled = _flying
 		velocity = Vector3.ZERO
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_C:
+		_chunks.enabled = not _chunks.enabled
+		print("world chunks ", "on" if _chunks.enabled else "off")
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_P:
 		_print_camera()
 

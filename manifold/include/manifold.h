@@ -357,6 +357,38 @@ MF_API mf_result mf_mesh_region(const mf_context* ctx, const mf_mesh_params* par
 MF_API mf_result mf_mesh_get(const mf_mesh* mesh, mf_mesh_data* out_data);
 MF_API void mf_mesh_destroy(mf_mesh* mesh);
 
+/* Level of detail: the world meshed as nested boxes of chunks around a
+ * viewer, each level's cells twice the size of the one inside it. Level L's
+ * box is 2 * radius chunks of chunk_cells cells (cell_size * 2^L metres)
+ * along each side. Each box is centred on the next coarser level's chunk
+ * grid, so it lies inside that box and its faces fall on that level's chunk
+ * faces; a level draws only its chunks outside the finer box. Chunks are
+ * keyed by level and grid coordinates, so a host can cache their meshes. */
+typedef struct mf_lod_params {
+    float cell_size;      /* level 0's cells, metres; > 0 */
+    uint32_t chunk_cells; /* cells along each side of a chunk; >= 2 */
+    uint32_t levels;      /* 1 to MF_MAX_LOD_LEVELS */
+    uint32_t radius;      /* chunks from a level's centre to each face of its box; even, 2 to 1024 */
+} mf_lod_params;
+
+#define MF_MAX_LOD_LEVELS 16u
+
+typedef struct mf_chunk {
+    int32_t level;
+    int32_t x, y, z; /* the chunk spans [x, x + 1) * chunk size metres along x, and so on */
+} mf_chunk;
+
+/* The chunks around viewer, finest level first. capacity 0 with out_chunks
+ * NULL just counts them; too small a capacity gives MF_ERROR_CAPACITY with the
+ * count needed. */
+MF_API mf_result mf_lod_chunks(const mf_lod_params* params, const float viewer[3], mf_chunk* out_chunks,
+                               uint32_t capacity, uint32_t* out_count);
+/* Meshes a chunk as mf_mesh_region would, with detail its cell size. The
+ * chunks of a level meet without cracks or doubled triangles; where levels
+ * meet, the cells differ in size and the meshes don't join. */
+MF_API mf_result mf_lod_mesh_chunk(const mf_context* ctx, const mf_lod_params* params, const mf_chunk* chunk,
+                                   mf_mesh** out_mesh);
+
 /* Marches from origin along dir (normalised by the callee) for up to
  * max_distance metres, using the same hit test as the GPU raymarcher.
  * Returns 1 and writes the distance travelled to *out_distance on a hit;

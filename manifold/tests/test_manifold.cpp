@@ -11,6 +11,7 @@
 #include <map>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -924,6 +925,107 @@ void testMeshTerrain(mf_context* ctx)
     mf_carve_clear(ctx);
 }
 
+// Level of detail: the chunks around a viewer tile the outermost box, each
+// point in exactly one chunk, and a level's chunks mesh without seams.
+void testLod(const mf_context* ctx)
+{
+    const mf_lod_params lod = {0.5f, 8, 4, 2};
+    // Ground just above a face between level 0 chunks (4 m), in the layer of
+    // cells the chunks below and above both see, where they could double up.
+    Vec3 ground;
+    Rng pick;
+    for (int i = 0; i < 1000; ++i) {
+        const Vec3 up = normalize(Vec3{0.3f, 1.0f, 0.2f} + Vec3{pick.signedNext(), 0.0f, pick.signedNext()} * 0.2f);
+        if (!surfacePoint(ctx, up, ground))
+            continue;
+        const float above = ground.y - 4.0f * std::floor(ground.y / 4.0f);
+        if (above > 0.1f && above < 0.4f)
+            break;
+    }
+    const float viewer[3] = {ground.x + 1.3f, ground.y + 2.0f, ground.z - 0.7f};
+
+    uint32_t count = 0;
+    EXPECT(mf_lod_chunks(&lod, viewer, nullptr, 0, &count) == MF_OK);
+    // (2 r)^3 at level 0, and (2 r)^3 - r^3 outside the finer box above it.
+    EXPECT(count == 64 + 3 * (64 - 8));
+    std::vector<mf_chunk> chunks(count);
+    uint32_t needed = 0;
+    EXPECT(mf_lod_chunks(&lod, viewer, chunks.data(), 10, &needed) == MF_ERROR_CAPACITY && needed == count);
+    EXPECT(mf_lod_chunks(&lod, viewer, chunks.data(), count, &count) == MF_OK);
+    for (const mf_lod_params bad : {mf_lod_params{0.5f, 8, 4, 3}, mf_lod_params{0.5f, 8, 0, 2},
+                                    mf_lod_params{0.0f, 8, 4, 2}, mf_lod_params{0.5f, 1, 4, 2}})
+        EXPECT(mf_lod_chunks(&bad, viewer, nullptr, 0, &needed) == MF_ERROR_INVALID_ARGUMENT);
+
+    // The outermost box is 4 chunks of 32 m, its centre within 16 m of the
+    // viewer: points within 40 m are inside it.
+    Rng rng;
+    int wrong = 0;
+    for (int i = 0; i < 2000; ++i) {
+        const Vec3 p = Vec3{viewer[0], viewer[1], viewer[2]}
+                     + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * 40.0f;
+        int holders = 0;
+        for (const mf_chunk& c : chunks) {
+            const float size = 0.5f * 8.0f * float(1 << c.level);
+            holders += std::floor(p.x / size) == float(c.x) && std::floor(p.y / size) == float(c.y)
+                    && std::floor(p.z / size) == float(c.z);
+        }
+        wrong += holders != 1;
+    }
+    if (wrong)
+        std::printf("lod: %d points not in exactly one chunk\n", wrong);
+    EXPECT(wrong == 0);
+
+    // A 2x2x2 block of level 0 chunks across the ground, welded: away from
+    // the block's own faces, every edge is shared with its reverse.
+    const int32_t c0[3] = {int32_t(std::floor(ground.x / 4.0f)) - 1, int32_t(std::floor(ground.y / 4.0f)) - 1,
+                           int32_t(std::floor(ground.z / 4.0f)) - 1};
+    std::map<std::tuple<long, long, long>, uint32_t> weld;
+    std::vector<Vec3> welded;
+    std::map<std::pair<uint32_t, uint32_t>, int> edges;
+    size_t triangles = 0;
+    for (int dz = 0; dz < 2; ++dz)
+        for (int dy = 0; dy < 2; ++dy)
+            for (int dx = 0; dx < 2; ++dx) {
+                const mf_chunk chunk = {0, c0[0] + dx, c0[1] + dy, c0[2] + dz};
+                mf_mesh* handle = nullptr;
+                mf_mesh_data data{};
+                EXPECT(mf_lod_mesh_chunk(ctx, &lod, &chunk, &handle) == MF_OK && mf_mesh_get(handle, &data) == MF_OK);
+                std::vector<uint32_t> remap(data.vertex_count);
+                for (uint32_t v = 0; v < data.vertex_count; ++v) {
+                    const float* p = data.positions + 3 * v;
+                    const auto key = std::make_tuple(std::lround(p[0] * 1000.0f), std::lround(p[1] * 1000.0f),
+                                                     std::lround(p[2] * 1000.0f));
+                    const auto [it, added] = weld.emplace(key, uint32_t(welded.size()));
+                    if (added)
+                        welded.push_back({p[0], p[1], p[2]});
+                    remap[v] = it->second;
+                }
+                for (uint32_t t = 0; t + 2 < data.index_count; t += 3) {
+                    for (int e = 0; e < 3; ++e)
+                        ++edges[{remap[data.indices[t + e]], remap[data.indices[t + (e + 1) % 3]]}];
+                    ++triangles;
+                }
+                mf_mesh_destroy(handle);
+            }
+    const Vec3 lo{c0[0] * 4.0f, c0[1] * 4.0f, c0[2] * 4.0f};
+    const auto inside = [&](Vec3 p) {
+        const Vec3 r = p + lo * -1.0f;
+        return r.x > 0.75f && r.y > 0.75f && r.z > 0.75f && r.x < 7.25f && r.y < 7.25f && r.z < 7.25f;
+    };
+    int open = 0, doubled = 0;
+    for (const auto& [edge, uses] : edges) {
+        doubled += uses > 1;
+        if (uses == 1 && !edges.count({edge.second, edge.first}) && inside(welded[edge.first])
+            && inside(welded[edge.second]))
+            ++open;
+    }
+    if (open || doubled)
+        std::printf("lod chunks: %d open edges inside the block, %d doubled, %zu triangles\n", open, doubled, triangles);
+    EXPECT(triangles > 100);
+    EXPECT(open == 0);
+    EXPECT(doubled == 0);
+}
+
 void testMeshSkipsAndRejects(mf_context* ctx)
 {
     mf_planet_params planet;
@@ -1816,6 +1918,7 @@ int main(int argc, char** argv)
     testMeshInteriorSpacing(ctx);
     testMeshTerrain(ctx);
     testMeshSkipsAndRejects(ctx);
+    testLod(ctx);
     testCloneAndThreads(ctx);
     testParams(ctx);
     testFractals(ctx);

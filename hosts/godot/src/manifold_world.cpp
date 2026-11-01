@@ -262,6 +262,7 @@ void ManifoldWorld::apply_fractal(bool clear_carves)
     mf_result result = MF_OK;
     if (fractal_.is_null()) {
         result = mf_set_fractal(context_, nullptr, nullptr, 0);
+        ++world_version_;
     } else {
         mf_planet_params planet{};
         mf_get_planet_params(context_, &planet);
@@ -269,6 +270,7 @@ void ManifoldWorld::apply_fractal(bool clear_carves)
         std::vector<mf_fold> steps;
         fractal_->to_manifold(planet.center, params, steps);
         result = mf_set_fractal(context_, &params, steps.data(), static_cast<uint32_t>(steps.size()));
+        ++world_version_;
     }
     if (result != MF_OK) {
         godot::UtilityFunctions::push_warning(
@@ -279,6 +281,7 @@ void ManifoldWorld::apply_fractal(bool clear_carves)
     }
     if (clear_carves) {
         mf_carve_clear(context_);
+        ++world_version_;
         has_mesh_ = false;
     }
     dirty_ = true;
@@ -337,6 +340,14 @@ void ManifoldWorld::_physics_process(double)
         return;
     if (auto* viewer = Object::cast_to<godot::Node3D>(get_node_or_null(viewer_path_)))
         update_region(viewer->get_global_position());
+}
+
+mf_context* ManifoldWorld::clone_context() const
+{
+    mf_context* clone = nullptr;
+    if (!context_ || mf_clone(context_, &clone) != MF_OK)
+        return nullptr;
+    return clone;
 }
 
 int ManifoldWorld::get_api_version() const
@@ -495,6 +506,7 @@ bool ManifoldWorld::carve_ray(const Vector3& from, const Vector3& direction, flo
     const mf_carve carve = {{hit.x, hit.y, hit.z}, radius, uint32_t(add ? MF_CARVE_ADD : MF_CARVE_SUBTRACT)};
     if (mf_carve_add(context_, &carve) != MF_OK)
         return false;
+    ++world_version_;
     dirty_ = true;
     update_raymarch_material();
     return true;

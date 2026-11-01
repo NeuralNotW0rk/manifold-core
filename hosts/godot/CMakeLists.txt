@@ -9,6 +9,8 @@ endif()
 set(MANIFOLD_GODOT_PROJECT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/project)
 
 add_library(manifold_godot SHARED
+  src/manifold_chunks.cpp
+  src/manifold_chunks.h
   src/manifold_fractal.cpp
   src/manifold_fractal.h
   src/manifold_world.cpp

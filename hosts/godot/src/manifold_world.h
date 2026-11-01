@@ -76,6 +76,11 @@ public:
     float get_last_mesh_ms() const { return last_mesh_ms_; }
     float get_last_install_ms() const { return last_install_ms_; }
     bool is_remeshing() const { return task_id_ >= 0; }
+    // For other nodes that mesh the world (ManifoldChunks): an mf_clone of
+    // the context, which the caller owns, and a count that changes whenever
+    // the world does (fractal or carves), so they know to rebuild.
+    mf_context* clone_context() const;
+    uint64_t get_world_version() const { return world_version_; }
 
     void set_viewer_path(const godot::NodePath& path) { viewer_path_ = path; }
     godot::NodePath get_viewer_path() const { return viewer_path_; }
@@ -146,6 +151,7 @@ private:
     float outer_radius() const; // all the ground lies within this of the centre
 
     mf_context* context_ = nullptr;
+    uint64_t world_version_ = 0;
 
     godot::NodePath viewer_path_;
     float cell_size_ = 0.5f;
