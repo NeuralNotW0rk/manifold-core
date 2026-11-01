@@ -319,10 +319,6 @@ constexpr RegionProperty kRegionProperties[] = {
     {"region_seed", Variant::INT, godot::PROPERTY_HINT_NONE, "", nullptr, &mf_region_params::seed},
     {"region_jitter", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "0,0.45,0.01", &mf_region_params::jitter,
      nullptr},
-    {"region_warp", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "0,2000,1,or_greater,suffix:m",
-     &mf_region_params::warp, nullptr},
-    {"region_warp_size", Variant::FLOAT, godot::PROPERTY_HINT_RANGE, "10,10000,1,or_greater,suffix:m",
-     &mf_region_params::warp_size, nullptr},
     // Values mirror mf_region_anchor.
     {"region_anchor", Variant::INT, godot::PROPERTY_HINT_ENUM, "Fractal centre:0,Toward the site:1", nullptr,
      &mf_region_params::anchor},

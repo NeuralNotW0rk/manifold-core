@@ -184,8 +184,6 @@ void ManifoldWorld::update_raymarch_material()
     m.set_shader_parameter("fractal_region_transition", rp.enabled ? rp.transition : 1.0f); // 0: sharp
     m.set_shader_parameter("fractal_region_seed", static_cast<int64_t>(rp.seed));
     m.set_shader_parameter("fractal_region_jitter", rp.jitter);
-    m.set_shader_parameter("fractal_region_warp", rp.warp);
-    m.set_shader_parameter("fractal_region_warp_size", rp.warp_size > 0.0f ? rp.warp_size : 1.0f);
     m.set_shader_parameter("fractal_region_anchor", static_cast<int64_t>(rp.anchor));
     m.set_shader_parameter("fractal_region_rotation", rp.rotation);
     m.set_shader_parameter("fractal_region_scale_range", rp.scale_range);
@@ -276,7 +274,7 @@ void ManifoldWorld::apply_fractal(bool clear_carves)
         godot::UtilityFunctions::push_warning(
             "ManifoldWorld: Manifold rejected the fractal, so the world is unchanged. It needs at least one shape, "
             "at most 64 steps, every fold's values in range (see mf_fold_op in manifold.h), and region "
-            "transitions narrow enough for the region size, jitter and warp (see mf_region_params).");
+            "transitions narrow enough for the region size and jitter (see mf_region_params).");
         return;
     }
     if (clear_carves) {

@@ -210,8 +210,6 @@ uniform float fractal_region_fraction;
 uniform float fractal_region_transition = 1.0;
 uniform int fractal_region_seed;
 uniform float fractal_region_jitter;
-uniform float fractal_region_warp;
-uniform float fractal_region_warp_size = 1.0;
 uniform int fractal_region_anchor;
 uniform float fractal_region_rotation;
 uniform float fractal_region_scale_range;
@@ -231,8 +229,6 @@ struct SdeFractal
     float regionTransition;
     uint regionSeed;
     float regionJitter;
-    float regionWarp;
-    float regionWarpSize;
     uint regionAnchor;
     float regionRotation;
     float regionScaleRange;
@@ -270,9 +266,8 @@ SdeFractal world_fractal()
     return SdeFractal(fractal_center, fractal_scale, fractal_bound_radius, fractal_step_scale,
                       uint(fractal_step_count), uint(fractal_combine), fractal_blend, uint(fractal_regions),
                       fractal_region_size, fractal_region_fraction, fractal_region_transition,
-                      uint(fractal_region_seed), fractal_region_jitter, fractal_region_warp,
-                      fractal_region_warp_size, uint(fractal_region_anchor), fractal_region_rotation,
-                      fractal_region_scale_range);
+                      uint(fractal_region_seed), fractal_region_jitter, uint(fractal_region_anchor),
+                      fractal_region_rotation, fractal_region_scale_range);
 }
 
 // detail: metres, as in sde_world.h.
@@ -282,13 +277,13 @@ SdeCarveGrid carve_grid()
                         carve_add_max);
 }
 
-// Regions with sharp borders and no warp are Voronoi cells with flat walls,
-// each the plane halfway between two cells' sites, so a ray can walk through
+// Regions are Voronoi cells with flat walls, each the plane halfway between
+// two cells' sites, so with sharp borders a ray can walk through
 // them cell by cell: search once for the cell it's in, intersect the ray with
 // the walls toward the 26 neighbouring cubes' sites, and march that cell's
 // world alone up to where the ray leaves it.
 //
-// With region_levels and no warp, bands are slices of constant mix whose
+// With region_levels, bands are slices of constant mix whose
 // joins are planes parallel to the walls (see SDE_REGION_LEVELS), so a cell
 // is also cut at those joins: within one, each neighbour mixes in at a fixed
 // weight, and a constant-weight mean steps as freely as its worlds do.
@@ -407,12 +402,12 @@ float ray_cell_world(SdePlanet planet, SdeFractal fractal, RayCell c, vec3 p, fl
     return weighted / weights;
 }
 
-// Whether rays can walk cells (see ray_cell): no warp, and sharp borders or
-// bands in slices.
+// Whether rays can walk cells (see ray_cell): sharp borders or bands in
+// slices.
 bool ray_cells_on(SdeFractal fractal)
 {
     return region_traverse && fractal.stepCount != 0u && fractal.regions != 0u
-           && (fractal.regionTransition <= 0.0 || region_levels > 0) && fractal.regionWarp <= 0.0;
+           && (fractal.regionTransition <= 0.0 || region_levels > 0);
 }
 
 // The world's distance at ro + rd * t for a ray walking cells, before carves:

@@ -557,8 +557,6 @@ void Renderer::drawFrame(const FrameConstants& constants, const mf_carve_grid& c
     frameConstants.fractalRegionTransition = rp.transition;
     frameConstants.fractalRegionSeed = rp.seed;
     frameConstants.fractalRegionJitter = rp.jitter;
-    frameConstants.fractalRegionWarp = rp.warp;
-    frameConstants.fractalRegionWarpSize = rp.warp_size;
     frameConstants.fractalRegionAnchor = rp.anchor;
     frameConstants.fractalRegionRotation = rp.rotation;
     frameConstants.fractalRegionScaleRange = rp.scale_range;

@@ -7,7 +7,7 @@
 //   struct SdeFractal { ...; float3 center; float scale; float boundRadius; float stepScale;
 //                       uint stepCount; uint combine; float blend;
 //                       uint regions; float regionSize; float regionFraction; float regionTransition;
-//                       uint regionSeed; float regionJitter; float regionWarp; float regionWarpSize;
+//                       uint regionSeed; float regionJitter;
 //                       uint regionAnchor; float regionRotation; float regionScaleRange; };
 //
 // stepCount 0 means the world is the planet alone. Functions taking detail
@@ -21,8 +21,8 @@
 // sdeRegionWeight). n > 0: the band is cut into n slices of equal width and
 // constant mix, (i + 1) / (n + 1) of the far region in slice i, with sharp
 // joins between them; 1 is a constant 50/50 band, 3 goes 0.25, 0.5, 0.75.
-// Slices are measured from the flat walls between sites, so with no warp
-// their joins are planes too. A host may define it before including this
+// Slices are measured from the flat walls between sites, so their joins are
+// planes too. A host may define it before including this
 // file, as an expression (Godot's shader maps it to a uniform); the CPU
 // uses 0.
 #ifndef SDE_REGION_LEVELS
@@ -142,35 +142,21 @@ SDE_FN float sdeCombine(uint op, float planet, float fractal, float blend)
     return fractal;
 }
 
-// Regions (mf_region_params). Space around the planet's centre is warped by
-// noise, then split into the Voronoi cells of one site per grid cube, each
-// site jittered off the cube's centre. A cell is a region; hashing its cube
-// gives it a seed, and the seed whether the fractal fills it and how its copy
-// is placed.
+// Regions (mf_region_params). Space around the planet's centre is split into
+// the Voronoi cells of one site per grid cube, each site jittered off the
+// cube's centre, so borders are flat walls halfway between sites. A cell is a
+// region; hashing its cube gives it a seed, and the seed whether the fractal
+// fills it and how its copy is placed.
 //
 // sdeValueNoise changes by at most this much per unit of its input: its
 // quintic fade's slope peaks at 1.875, and lattice values differ by under 1,
 // along each of three axes.
 SDE_CONST float kSdeValueNoiseSlope = 3.2476f; // 1.875 * sqrt(3)
-// The warp moves each axis by warp * (2 n - 1), n being value noise over
-// space in units of warpSize, so it stretches distances by at most
-// 1 + kSdeWarpSlope * warp / warpSize.
-SDE_CONST float kSdeWarpSlope = 11.25f; // 2 * sqrt(3) * kSdeValueNoiseSlope
 
-// How much the warp can stretch distances; distances measured after the warp
-// are divided by this to bound them before it.
-SDE_FN float sdeRegionStretch(SdeFractal fractal)
-{
-    if (fractal.regionWarp <= 0.0f)
-        return 1.0f;
-    return 1.0f + kSdeWarpSlope * fractal.regionWarp / fractal.regionWarpSize;
-}
-
-// Half a band's width after the warp, in metres: wide enough that a band is
-// at least regionTransition wide before it.
+// Half a band's width, in metres.
 SDE_FN float sdeRegionHalfBand(SdeFractal fractal)
 {
-    return 0.5f * fractal.regionTransition * sdeRegionStretch(fractal);
+    return 0.5f * fractal.regionTransition;
 }
 
 SDE_FN float3 sdeLerp3(float3 a, float3 b, float t)
@@ -207,15 +193,10 @@ SDE_FN float3 sdeRegionNoise(float3 p, uint seed)
     return sdeLerp3(sdeLerp3(x00, x10, uy), sdeLerp3(x01, x11, uy), uz);
 }
 
-// A point warped, in grid units.
-SDE_FN float3 sdeRegionWarp(SdePlanet planet, SdeFractal fractal, float3 p)
+// A point in grid units, from the planet's centre.
+SDE_FN float3 sdeRegionGridPoint(SdePlanet planet, SdeFractal fractal, float3 p)
 {
-    float3 r = p - planet.center;
-    if (fractal.regionWarp > 0.0f) {
-        float3 bend = sdeRegionNoise(r * (1.0f / fractal.regionWarpSize), fractal.regionSeed + 0x2545f491u);
-        r = r + (bend * 2.0f - float3(1.0f, 1.0f, 1.0f)) * fractal.regionWarp;
-    }
-    return r * (1.0f / fractal.regionSize);
+    return (p - planet.center) * (1.0f / fractal.regionSize);
 }
 
 // A grid cube's hash: its low 24 bits place its site, its top 8 decide
@@ -270,7 +251,7 @@ SDE_FN uint sdeRegionCopiesAlike(SdeFractal fractal)
 // The region a point is in, and how near any region that differs is.
 struct SdeRegionQuery
 {
-    float3 q; // the point warped, in grid units
+    float3 q; // the point in grid units (see sdeRegionGridPoint)
     int cx;   // the grid cube q is in
     int cy;
     int cz;
@@ -282,7 +263,7 @@ struct SdeRegionQuery
     float d2;    // the same for the nearest site of a region that differs
     float near0; // squared grid units to the nearest site of a planet region, and of a filled one,
     float near1; // when copies are alike
-    // Metres after the warp from q to the border of any region that differs,
+    // Metres from q to the border of any region that differs,
     // at least: half the gap between distances to the nearest site and the
     // nearest that differs.
     float apart;
@@ -295,7 +276,7 @@ struct SdeRegionQuery
 SDE_FN SdeRegionQuery sdeRegionFindStart(SdePlanet planet, SdeFractal fractal, float3 p)
 {
     SdeRegionQuery r;
-    r.q = sdeRegionWarp(planet, fractal, p);
+    r.q = sdeRegionGridPoint(planet, fractal, p);
     r.cx = int(floor(r.q.x));
     r.cy = int(floor(r.q.y));
     r.cz = int(floor(r.q.z));
@@ -374,7 +355,7 @@ SDE_FN SdeRegionQuery sdeRegionFind(SdePlanet planet, SdeFractal fractal, float3
     return sdeRegionFindEnd(fractal, r);
 }
 
-// Metres after the warp from the query point to the border of the region
+// Metres from the query point to the border of the region
 // whose site is given, at least; 0 for its own region. Half the difference
 // of two distances, so it changes by at most 1 per metre.
 SDE_FN float sdeRegionBorder(SdeFractal fractal, SdeRegionQuery r, float3 site)
@@ -436,9 +417,9 @@ SDE_FN float sdeRegionDistance(SdeFractal fractal, SdeFractalFrame frame, float 
     return sdeCombine(fractal.combine, planet, copy, fractal.blend);
 }
 
-// A region's weight in the mix at a point b metres (after the warp) from its
-// border: 1 inside it, falling to 0 at half a band out. Its slope is at most
-// 1.5 / halfBand per metre after the warp, so 3 / regionTransition before it.
+// A region's weight in the mix at a point b metres from its border: 1 inside
+// it, falling to 0 at half a band out. Its slope is at most 1.5 / halfBand =
+// 3 / regionTransition per metre.
 SDE_FN float sdeRegionWeight(float b, float halfBand)
 {
     float t = min(b / halfBand, 1.0f);
@@ -458,7 +439,7 @@ struct SdeRegionSum
     uint count;     // how many there are
     uint signs;     // bit 0: some d < 0; bit 1: some d >= 0
     float beyond;   // least b (see sdeRegionSumAdd) of any other region that differs
-    float edge;     // with SDE_REGION_LEVELS, least metres (before the warp's stretch) to a slice join
+    float edge;     // with SDE_REGION_LEVELS, least metres to a slice join
 };
 
 SDE_FN SdeRegionSum sdeRegionSumStart()
@@ -476,7 +457,7 @@ SDE_FN SdeRegionSum sdeRegionSumStart()
     return s;
 }
 
-// Adds a region b metres (after the warp) from its border, whose distance is
+// Adds a region b metres from its border, whose distance is
 // d; only regions with b < 2 * halfBand are added.
 SDE_FN SdeRegionSum sdeRegionSumAdd(SdeRegionSum s, float b, float halfBand, float d)
 {
@@ -515,7 +496,7 @@ SDE_FN SdeRegionSum sdeRegionSumAdd(SdeRegionSum s, float b, float halfBand, flo
     return s;
 }
 
-// Notes a region b metres (after the warp) from its border that isn't summed
+// Notes a region b metres from its border that isn't summed
 // (b >= 2 * halfBand), so a step can reach until it might be.
 SDE_FN SdeRegionSum sdeRegionSumBeyond(SdeRegionSum s, float b)
 {
@@ -524,7 +505,7 @@ SDE_FN SdeRegionSum sdeRegionSumBeyond(SdeRegionSum s, float b)
 }
 
 // A safe step from the regions' sum, own being the distance of the point's
-// own region. Within reach = (b - halfBand) / stretch metres, b being the
+// own region. Within reach = b - halfBand metres, b being the
 // least b of the regions not summed (or not searched), only the regions
 // summed can have weight; beyond that, nothing is promised, so no step is
 // longer unless no band is near at all. A step is
@@ -544,7 +525,6 @@ SDE_FN SdeRegionSum sdeRegionSumBeyond(SdeRegionSum s, float b)
 SDE_FN float sdeRegionSumFinish(SdeFractal fractal, SdeRegionQuery r, SdeRegionSum s, float own, float cross)
 {
     float halfBand = sdeRegionHalfBand(fractal);
-    float stretch = sdeRegionStretch(fractal);
     float f = s.weighted / s.weights;
     float k = float(s.count - 1u) * (3.0f / fractal.regionTransition);
     if (SDE_REGION_LEVELS > 0u)
@@ -557,15 +537,15 @@ SDE_FN float sdeRegionSumFinish(SdeFractal fractal, SdeRegionQuery r, SdeRegionS
     float toBand = 0.0f;
     if (r.apart >= halfBand) {
         ownStep = abs(own);
-        toBand = (r.apart - halfBand) / stretch;
+        toBand = r.apart - halfBand;
     }
-    float reach = (min(s.beyond, r.unsearched) - halfBand) / stretch;
+    float reach = min(s.beyond, r.unsearched) - halfBand;
     float d = min(ownStep, max(toBand, min(inner, reach)));
     if (SDE_REGION_LEVELS > 0u) {
-        // b changes by at most 1 per metre after the warp, so no step
-        // crosses a slice join; within cross of one, step past it (a join
-        // with rock beyond is that rock's face, up to cross too far).
-        d = min(d, max(s.edge / stretch, cross));
+        // b changes by at most 1 per metre, so no step crosses a slice
+        // join; within cross of one, step past it (a join with rock beyond
+        // is that rock's face, up to cross too far).
+        d = min(d, max(s.edge, cross));
     }
     if (f < 0.0f)
         return -d;
@@ -652,7 +632,7 @@ SDE_FN SdeRegionMember sdeRegionMemberAt(SdeFractal fractal, SdeRegionQuery r, u
 
 // Regions with sharp borders (regionTransition 0): each region's world ends
 // at its border, where the next one's begins, with no band between. Within
-// wall = apart / stretch metres the point's region is its own (or one of the
+// wall = apart metres the point's region is its own (or one of the
 // same world, with copies alike), so its distance holds that far: in rock,
 // the rock ends no further off than the wall; in air nearer the wall than
 // its own surface, the step can pass the wall only as far as the region
@@ -661,8 +641,7 @@ SDE_FN SdeRegionMember sdeRegionMemberAt(SdeFractal fractal, SdeRegionQuery r, u
 SDE_FN float sdeRegionsSharp(SdePlanet planet, SdeFractal fractal, SdeRegionQuery r, SdeFractalFrame frame,
                              float3 p, float detail, float own)
 {
-    float stretch = sdeRegionStretch(fractal);
-    float wall = r.apart / stretch;
+    float wall = r.apart;
     if (own <= wall)
         return max(own, -wall);
     SdeFractalFrame other = frame;
@@ -695,7 +674,7 @@ SDE_FN float sdeRegionsSharp(SdePlanet planet, SdeFractal fractal, SdeRegionQuer
         // A wall no search reached could be anywhere past the unsearched cubes.
         if (r.unsearched < nearest)
             return wall;
-        next = min(next, r.unsearched) / stretch;
+        next = min(next, r.unsearched);
         other = sdeRegionFrame(planet, fractal, nh, nsite);
     }
     float a = 0.0f;
@@ -714,7 +693,7 @@ struct SdeWorldWalk
 {
     float distance;
     float3 center; // where the region was found
-    float reach;   // metres (before the warp) from center within which no band reaches; < 0: none remembered
+    float reach;   // metres from center within which no band reaches; < 0: none remembered
     uint hash;     // the region's sdeRegionHash and site
     float3 site;
 };
@@ -755,11 +734,10 @@ SDE_FN SdeWorldWalk sdeRegionsWalk(SdePlanet planet, SdeFractal fractal, float3 
     SdeRegionSum s = sdeRegionSumAdd(sdeRegionSumStart(), 0.0f, halfBand, own);
     SdeWorldWalk w = sdeWorldWalkStart();
     if (r.apart > halfBand) {
-        // Moving x metres moves the point at most stretch * x after the
-        // warp, and its border by no more, so for (apart - halfBand) /
-        // stretch metres every other region stays out of weight.
+        // apart changes by at most 1 per metre, so for apart - halfBand
+        // metres every other region stays out of weight.
         w.center = p;
-        w.reach = (r.apart - halfBand) / sdeRegionStretch(fractal);
+        w.reach = r.apart - halfBand;
         w.hash = ownHash;
         w.site = ownSite;
     }
@@ -836,7 +814,7 @@ SDE_FN float sdeRegionClearSkip(SdeFractal fractal)
 {
     if (fractal.regionTransition <= 0.0f)
         return 0.02f * fractal.regionSize;
-    return sdeRegionHalfBand(fractal) / sdeRegionStretch(fractal);
+    return sdeRegionHalfBand(fractal);
 }
 
 // sdeWorld at p, carrying on from the walk's last point (start one with

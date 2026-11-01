@@ -128,7 +128,7 @@ them (see `mf_combine_op`); leave it at 0 for those.
 
 `region_enabled` splits the world into regions (`mf_region_params`): 3D
 Voronoi cells about `region_size` across, around sites jittered off a grid,
-with borders bent by a noise warp. Each region's seed decides whether it holds
+so their borders are flat walls. Each region's seed decides whether it holds
 the fractal (`region_fraction` of them do) or the planet alone, and places its
 own copy of the fractal: turned about a random axis by up to `region_rotation`
 half turns, scaled by up to 2^`region_scale_range` either way, and anchored at
@@ -147,8 +147,7 @@ makes borders sharp instead, walls with no band (50 ms there, against 15 ms
 without regions), and suits regions seen up close. What's left is the search
 for each step's region; baking regions on a grid didn't remove it beside a
 wall (see [docs/experiments/region-bake.md](docs/experiments/region-bake.md)).
-With sharp borders and a `region_warp` of 0 as well, the walls are flat, and
-Godot's raymarcher walks each ray through the regions cell by cell instead:
+With sharp borders, Godot's raymarcher walks each ray through the regions cell by cell instead:
 it finds the region once, works out where the ray leaves it, and marches that
 region's world alone up to there. In a view among the regions at 1908x960,
 that takes a frame from about 49 ms to 32; seen from 2.5 km up at 720p, from

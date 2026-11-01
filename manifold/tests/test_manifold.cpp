@@ -1586,7 +1586,6 @@ void testDetail(mf_context* ctx)
     mf_default_region_params(&params.regions);
     params.regions.size = 400.0f;
     params.regions.transition = 15.0f;
-    params.regions.warp = 0.0f;
     params.regions.rotation = 1.0f;
     EXPECT(mf_set_fractal(ctx, &params, steps, count) == MF_OK);
     EXPECT(batchDiffers(0.7f) == 0);
@@ -1660,8 +1659,6 @@ void testRegions(mf_context* ctx)
     EXPECT(defaults.enabled == 1 && mf_set_fractal(ctx, &params, &sphere, 1) == MF_OK);
     params.regions.size = 1000.0f;
     params.regions.transition = 30.0f;
-    params.regions.warp = 100.0f;
-    params.regions.warp_size = 1000.0f;
     Rng rng;
     const auto nearGround = [&] {
         return center + rng.direction() * (planet.radius + 60.0f)
@@ -1811,14 +1808,11 @@ void testRegions(mf_context* ctx)
     EXPECT(rejects([](mf_region_params& r) { r.fraction = NAN; }));
     EXPECT(rejects([](mf_region_params& r) { r.transition = -1.0f; }));
     EXPECT(rejects([](mf_region_params& r) { r.jitter = 0.5f; }));
-    EXPECT(rejects([](mf_region_params& r) { r.warp = -1.0f; }));
-    EXPECT(rejects([](mf_region_params& r) { r.warp_size = 0.0f; }));
     EXPECT(rejects([](mf_region_params& r) { r.anchor = 2; }));
     EXPECT(rejects([](mf_region_params& r) { r.rotation = 1.5f; }));
     EXPECT(rejects([](mf_region_params& r) { r.scale_range = -1.0f; }));
-    EXPECT(rejects([](mf_region_params& r) { r.transition = 60.0f; })); // too wide once warped
-    EXPECT(!rejects([](mf_region_params& r) { r.warp = 0.0f; r.warp_size = 0.0f; r.transition = 110.0f; }));
-    EXPECT(rejects([](mf_region_params& r) { r.warp = 0.0f; r.transition = 115.0f; }));
+    EXPECT(!rejects([](mf_region_params& r) { r.transition = 110.0f; })); // margin 0.112 at jitter 0.3
+    EXPECT(rejects([](mf_region_params& r) { r.transition = 115.0f; }));
     EXPECT(!rejects([](mf_region_params& r) { r.enabled = 0; r.size = NAN; })); // ignored when off
     EXPECT(mf_set_fractal(ctx, &params, &sphere, 1) == MF_OK);
     EXPECT(sde(ctx, hit) == before);

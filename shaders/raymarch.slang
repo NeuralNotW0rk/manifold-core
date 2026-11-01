@@ -28,8 +28,7 @@ struct SdeFractal
     float boundRadius; float stepScale; uint iterations; uint stepCount;
     uint combine; float blend; uint regions; float regionSize;
     float regionFraction; float regionTransition; uint regionSeed; float regionJitter;
-    float regionWarp; float regionWarpSize; uint regionAnchor; float regionRotation;
-    float regionScaleRange; uint padding0; uint padding1; uint padding2;
+    uint regionAnchor; float regionRotation; float regionScaleRange; uint padding0;
 };
 SdeFractalStep sdeLoadFractalStep(SdeFractal fractal, uint index) { return fractal.steps[index]; }
 

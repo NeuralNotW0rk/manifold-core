@@ -65,8 +65,6 @@ struct Fractal {
                 r.transition,
                 r.seed,
                 r.jitter,
-                r.warp,
-                r.warp_size,
                 r.anchor,
                 r.rotation,
                 r.scale_range};
@@ -328,20 +326,13 @@ bool isValid(const mf_region_params& r)
         return true;
     if (r.enabled != 1 || !(r.size > 0.0f) || !isFinite(r.size) || !inRange(r.fraction, 0.0f, 1.0f)
         || !(r.transition >= 0.0f) || !isFinite(r.transition) || !inRange(r.jitter, 0.0f, 0.45f)
-        || !(r.warp >= 0.0f) || !isFinite(r.warp) || r.anchor > MF_REGION_ANCHOR_SITE
-        || !inRange(r.rotation, 0.0f, 1.0f) || !inRange(r.scale_range, 0.0f, 8.0f))
+        || r.anchor > MF_REGION_ANCHOR_SITE || !inRange(r.rotation, 0.0f, 1.0f)
+        || !inRange(r.scale_range, 0.0f, 8.0f))
         return false;
-    float stretch = 1.0f;
-    if (r.warp > 0.0f) {
-        if (!(r.warp_size > 0.0f) || !isFinite(r.warp_size))
-            return false;
-        stretch = 1.0f + manifold::sde::kSdeWarpSlope * r.warp / r.warp_size;
-    }
     // Sites are at most sqrt(3) (0.5 + jitter / 2) grid units from a point in
-    // their cube, and unsearched ones at least 1.5 - jitter / 2; a band is
-    // transition * stretch wide after the warp.
+    // their cube, and unsearched ones at least 1.5 - jitter / 2.
     const float margin = 0.5f * (1.5f - 0.5f * r.jitter - std::sqrt(3.0f) * (0.5f + 0.5f * r.jitter));
-    return r.transition * stretch <= margin * r.size;
+    return r.transition <= margin * r.size;
 }
 
 bool isValid(const mf_fractal_params& p, uint32_t count)
@@ -1242,7 +1233,7 @@ void mf_default_planet_params(mf_planet_params* out_params)
 void mf_default_region_params(mf_region_params* out_params)
 {
     if (out_params)
-        *out_params = {1u, 1500.0f, 0.5f, 50.0f, 0u, 0.3f, 150.0f, 1500.0f, MF_REGION_ANCHOR_WORLD, 0.0f, 0.0f};
+        *out_params = {1u, 1500.0f, 0.5f, 50.0f, 0u, 0.3f, MF_REGION_ANCHOR_WORLD, 0.0f, 0.0f};
 }
 
 mf_result mf_create(const mf_planet_params* params, mf_context** out_ctx)

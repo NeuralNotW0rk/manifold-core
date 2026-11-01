@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 9u
+#define MF_API_VERSION 10u
 
 typedef struct mf_context mf_context;
 
@@ -152,7 +152,7 @@ typedef enum mf_region_anchor {
  * from its position: a cell holds either the planet alone or a copy of the
  * fractal (combined with the planet by mf_fractal_params.combine), placed
  * with the cell's own rotation and scale. Cells are 3D Voronoi cells around
- * sites jittered off a grid, with their borders bent by a noise warp. Across
+ * sites jittered off a grid, so their borders are flat walls. Across
  * a band at least `transition` metres wide around each border, the world
  * morphs from one region to the next; inside a band the distance estimate is
  * scaled down to stay safe, which costs raymarching and mesh-skipping speed
@@ -161,8 +161,8 @@ typedef enum mf_region_anchor {
  * Zero-initialised, regions are off; see mf_default_region_params.
  *
  * Each point searches the 27 grid cells around it, which is exact only if
- * bands stay narrow next to the cells: transition * (1 + 11.25 * warp /
- * warp_size) may be at most margin * size, where margin =
+ * bands stay narrow next to the cells: transition may be at most
+ * margin * size, where margin =
  * (1.5 - jitter / 2 - sqrt(3) * (0.5 + jitter / 2)) / 2: 0.317 at jitter 0,
  * 0.146 at 0.25, 0.112 at 0.3, 0.01 at 0.45. */
 typedef struct mf_region_params {
@@ -172,8 +172,6 @@ typedef struct mf_region_params {
     float transition;  /* metres, >= 0; 0 gives sharp borders */
     uint32_t seed;
     float jitter;      /* [0, 0.45]: how far sites stray from the grid; 0 gives cubes */
-    float warp;        /* metres borders bend, >= 0 */
-    float warp_size;   /* metres per bend; > 0 when warp > 0 */
     uint32_t anchor;   /* mf_region_anchor */
     float rotation;    /* [0, 1]: each copy turns by up to this many half turns about a random axis */
     float scale_range; /* [0, 8]: each copy scales by 2^x, x random in [-scale_range, scale_range] */

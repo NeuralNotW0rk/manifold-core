@@ -22,8 +22,6 @@ struct SdeFractal
     float regionTransition;
     uint regionSeed;
     float regionJitter;
-    float regionWarp;
-    float regionWarpSize;
     uint regionAnchor;
     float regionRotation;
     float regionScaleRange;
