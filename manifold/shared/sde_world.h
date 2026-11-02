@@ -29,6 +29,20 @@
 #define SDE_REGION_LEVELS 0u
 #endif
 
+// Experimental: with smooth bands (SDE_REGION_LEVELS 0), a reach K > 0 in
+// metres blends each region from the point's own: F = own + sum of
+// w * clamp(d - own, -K, K). Where every region's distance is within K of
+// the own region's, that's the smooth band's weighted mean exactly; where
+// they disagree by more (a fractal standing in air over the planet), the
+// blend moves the surface at most K and the rest becomes a cut at the wall
+// between them. The weighted mean's slope there falls by up to
+// (d - own) * |grad w|, which makes rays crawl; capped at K, it can't.
+// A host may define it before including this file (Godot maps it to a
+// uniform); the CPU uses 0, the plain weighted mean.
+#ifndef SDE_REGION_REACH
+#define SDE_REGION_REACH 0.0f
+#endif
+
 // Rays outside the bound sphere by more than this fraction of its radius
 // take the distance to it and skip the iterations.
 SDE_CONST float kSdeFractalBoundSkip = 0.01f;
@@ -440,6 +454,7 @@ struct SdeRegionSum
     uint signs;     // bit 0: some d < 0; bit 1: some d >= 0
     float beyond;   // least b (see sdeRegionSumAdd) of any other region that differs
     float edge;     // with SDE_REGION_LEVELS, least metres to a slice join
+    float own;      // with SDE_REGION_REACH, the first region's d (the own region's)
 };
 
 SDE_FN SdeRegionSum sdeRegionSumStart()
@@ -454,6 +469,7 @@ SDE_FN SdeRegionSum sdeRegionSumStart()
     s.signs = 0u;
     s.beyond = 1.0e20f;
     s.edge = 1.0e20f;
+    s.own = 0.0f;
     return s;
 }
 
@@ -483,7 +499,12 @@ SDE_FN SdeRegionSum sdeRegionSumAdd(SdeRegionSum s, float b, float halfBand, flo
     } else if (b < halfBand) {
         float w = sdeRegionWeight(b, halfBand);
         s.weights += w;
-        s.weighted += w * d;
+        if (SDE_REGION_REACH <= 0.0f)
+            s.weighted += w * d;
+        else if (s.count == 0u)
+            s.own = d; // the own region: its difference from itself is 0
+        else
+            s.weighted += w * min(max(d - s.own, -SDE_REGION_REACH), SDE_REGION_REACH);
     }
     s.lo = min(s.lo, d);
     s.hi = max(s.hi, d);
@@ -531,6 +552,14 @@ SDE_FN float sdeRegionSumFinish(SdeFractal fractal, SdeRegionQuery r, SdeRegionS
         k = 0.0f; // weights are constant within a slice
     float sl = 1.0f + k * (s.hi - s.lo);
     float inner = 2.0f * abs(f) / (sl + sqrt(sl * sl + 4.0f * k * abs(f)));
+    bool capped = SDE_REGION_LEVELS == 0u && SDE_REGION_REACH > 0.0f;
+    if (capped) {
+        // F = own + sum of w c, |c| <= K: the first part changes by at most
+        // 1 per metre (the clamped terms drop out of a weighted mean), the
+        // second by at most K times the weights' slopes, 2 n g.
+        f = s.own + f;
+        inner = abs(f) / (1.0f + 2.0f * k * SDE_REGION_REACH);
+    }
     if (s.signs != 3u)
         inner = max(inner, s.nearest);
     float ownStep = 1.0e20f;
@@ -546,6 +575,11 @@ SDE_FN float sdeRegionSumFinish(SdeFractal fractal, SdeRegionQuery r, SdeRegionS
         // join; within cross of one, step past it (a join with rock beyond
         // is that rock's face, up to cross too far).
         d = min(d, max(s.edge, cross));
+    }
+    if (capped && s.count > 1u) {
+        // Across the wall to a region that differs, the own region changes
+        // and F jumps where they disagree by more than K: walls are joins.
+        d = min(d, max(r.apart, cross));
     }
     if (f < 0.0f)
         return -d;

@@ -121,6 +121,12 @@ public:
     // queries still see the smooth band.
     void set_region_levels(int levels);
     int get_region_levels() const { return region_levels_; }
+    // With smooth bands, blend each region at most this many metres from the
+    // point's own (the shader's region_reach; see SDE_REGION_REACH in
+    // sde_world.h): disagreement beyond it becomes a cut at the wall. 0 is
+    // the plain weighted mean. Drawing only, like region_levels.
+    void set_region_reach(float metres);
+    float get_region_reach() const { return region_reach_; }
     void set_material(const godot::Ref<godot::Material>& material);
     godot::Ref<godot::Material> get_material() const { return material_; }
     void set_raymarch_material(const godot::Ref<godot::ShaderMaterial>& material);
@@ -171,6 +177,7 @@ private:
     float step_occlusion_ = 0.8f;
     int material_view_ = 0;
     int region_levels_ = 0;
+    float region_reach_ = 0.0f;
     godot::Ref<godot::Material> material_;
     godot::Ref<godot::ShaderMaterial> raymarch_material_; // as set; never modified
     godot::Ref<godot::ShaderMaterial> draw_material_;     // the copy the quad draws with

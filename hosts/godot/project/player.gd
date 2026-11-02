@@ -23,7 +23,8 @@ extends CharacterBody3D
 ## H has them shadow the raymarched world instead (`--chunks-shadow`); J has
 ## rays jump through shells around the ground (`--chunks-start`), and K cycles
 ## its debug views (jump distance, jump reason, steps). L cycles region bands
-## between smooth and 1 to 4 steps (ManifoldWorld.region_levels). M cycles
+## between smooth and 1 to 4 steps (ManifoldWorld.region_levels), N the
+## smooth band's reach (ManifoldWorld.region_reach: off, 2, 5, 10, 20, 40 m). M cycles
 ## ManifoldWorld.material_view: materials, orbit traps, steps, regions, mixed steps.
 
 @export var world_path: NodePath
@@ -167,6 +168,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_L:
 		world.region_levels = (world.region_levels + 1) % 5
 		print("region bands ", "smooth" if world.region_levels == 0 else "in %d steps" % world.region_levels)
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_N:
+		var reaches := [0.0, 2.0, 5.0, 10.0, 20.0, 40.0]
+		var at := reaches.find(world.region_reach)
+		world.region_reach = reaches[(at + 1) % reaches.size()]
+		print("region reach ", "off" if world.region_reach == 0.0 else "%.0f m" % world.region_reach)
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_M:
 		world.material_view = (world.material_view + 1) % 7
 		var names := ["materials", "trap axes", "trap radius", "trap depth", "steps", "regions", "mixed steps"]
