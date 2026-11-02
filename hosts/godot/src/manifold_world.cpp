@@ -128,6 +128,7 @@ void ManifoldWorld::update_raymarch_material()
     m.set_shader_parameter("detail_pixels", draw_detail_);
     m.set_shader_parameter("ao_strength", ambient_occlusion_);
     m.set_shader_parameter("step_occlusion", step_occlusion_);
+    m.set_shader_parameter("region_levels", region_levels_);
     m.set_shader_parameter("material_view", static_cast<int64_t>(material_view_));
     m.set_shader_parameter("planet_center", Vector3(planet.center[0], planet.center[1], planet.center[2]));
     m.set_shader_parameter("planet_radius", planet.radius);
@@ -592,6 +593,12 @@ void ManifoldWorld::set_step_occlusion(float strength)
     update_raymarch_material();
 }
 
+void ManifoldWorld::set_region_levels(int levels)
+{
+    region_levels_ = std::clamp(levels, 0, 16);
+    update_raymarch_material();
+}
+
 void ManifoldWorld::set_material_view(int view)
 {
     material_view_ = std::clamp(view, 0, 3);
@@ -654,6 +661,8 @@ void ManifoldWorld::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_draw_detail"), &ManifoldWorld::get_draw_detail);
     ClassDB::bind_method(D_METHOD("set_ambient_occlusion", "strength"), &ManifoldWorld::set_ambient_occlusion);
     ClassDB::bind_method(D_METHOD("get_ambient_occlusion"), &ManifoldWorld::get_ambient_occlusion);
+    ClassDB::bind_method(D_METHOD("set_region_levels", "levels"), &ManifoldWorld::set_region_levels);
+    ClassDB::bind_method(D_METHOD("get_region_levels"), &ManifoldWorld::get_region_levels);
     ClassDB::bind_method(D_METHOD("set_step_occlusion", "strength"), &ManifoldWorld::set_step_occlusion);
     ClassDB::bind_method(D_METHOD("get_step_occlusion"), &ManifoldWorld::get_step_occlusion);
     ClassDB::bind_method(D_METHOD("set_material_view", "view"), &ManifoldWorld::set_material_view);
@@ -688,6 +697,8 @@ void ManifoldWorld::_bind_methods()
                  "set_ambient_occlusion", "get_ambient_occlusion");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "step_occlusion", godot::PROPERTY_HINT_RANGE, "0,1,0.05"),
                  "set_step_occlusion", "get_step_occlusion");
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "region_levels", godot::PROPERTY_HINT_RANGE, "0,16,1"),
+                 "set_region_levels", "get_region_levels");
     ADD_PROPERTY(PropertyInfo(Variant::INT, "material_view", godot::PROPERTY_HINT_ENUM,
                               "Materials,Trap axes,Trap radius,Trap depth"),
                  "set_material_view", "get_material_view");

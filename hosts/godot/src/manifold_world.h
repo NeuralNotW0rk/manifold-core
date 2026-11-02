@@ -113,6 +113,12 @@ public:
     // the fractal's orbit traps (1 axes, 2 radius, 3 depth; see SdeOrbitTrap).
     void set_material_view(int view);
     int get_material_view() const { return material_view_; }
+    // Region bands in steps: 0 smooth, else this many slices of constant
+    // mix on each side of a border (the shader's region_levels; see
+    // SDE_REGION_LEVELS in sde_world.h). Drawing only: collision and
+    // queries still see the smooth band.
+    void set_region_levels(int levels);
+    int get_region_levels() const { return region_levels_; }
     void set_material(const godot::Ref<godot::Material>& material);
     godot::Ref<godot::Material> get_material() const { return material_; }
     void set_raymarch_material(const godot::Ref<godot::ShaderMaterial>& material);
@@ -162,6 +168,7 @@ private:
     float ambient_occlusion_ = 0.0f;
     float step_occlusion_ = 0.8f;
     int material_view_ = 0;
+    int region_levels_ = 0;
     godot::Ref<godot::Material> material_;
     godot::Ref<godot::ShaderMaterial> raymarch_material_; // as set; never modified
     godot::Ref<godot::ShaderMaterial> draw_material_;     // the copy the quad draws with
