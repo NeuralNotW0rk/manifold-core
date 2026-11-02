@@ -115,7 +115,8 @@ uniform vec3 cave_fill_color : source_color = vec3(1.0, 0.92, 0.8);
 uniform bool mesh_sdf_shadows = false;
 varying vec3 mesh_world;
 #endif
-// 0 draws materials; 1 to 3 show the fractal's orbit traps (see trap_view).
+// 0 draws materials; 1 to 3 show the fractal's orbit traps (see trap_view);
+// 4 to 6 are debug views of the march and regions (see debug_view).
 // ManifoldWorld.material_view sets it.
 uniform int material_view = 0;
 
@@ -573,6 +574,54 @@ vec3 trap_view(vec3 p, float detail)
     return 0.5 + 0.5 * cos(6.2831853 * (trap.depth * 0.13 + phase));
 }
 
+// Blue through green and yellow to red as x goes 0 to 1.
+vec3 heat(float x)
+{
+    x = clamp(x, 0.0, 1.0);
+    return clamp(vec3(2.0 * x - 0.5, 1.5 - abs(4.0 * x - 2.0), 1.0 - 2.0 * x) * 1.5, 0.0, 1.0);
+}
+
+// Debug views, material_view 4 to 6:
+//   4: the view ray's steps (relaxed steps counted as the steps they stand
+//      for), blue few to red 256 or more.
+//   5: regions, each its own hue, full for the fractal's and dim for the
+//      planet's; across a band the colour whitens toward the wall, in its
+//      slices with region_levels, and the wall itself is a dark line.
+//   6: the steps spent in mixed slices (red) against the rest (green), the
+//      share that pays for two worlds; magenta where the cell walk is off
+//      (smooth bands), which doesn't count them.
+vec3 debug_view(vec3 p, float steps, float mixed_steps, bool cells)
+{
+    if (material_view == 4)
+        return heat(steps / 256.0);
+    if (material_view == 6) {
+        if (!cells)
+            return vec3(0.6, 0.0, 0.6);
+        float rest = steps - mixed_steps;
+        return vec3(mixed_steps, rest, 0.0) / 128.0;
+    }
+    SdePlanet planet = world_planet();
+    SdeFractal fractal = world_fractal();
+    if (fractal.stepCount == 0u || fractal.regions == 0u)
+        return vec3(0.5);
+    SdeRegionQuery r = sdeRegionFind(planet, fractal, p);
+    uint h = sdeRegionHash(fractal, r.ix, r.iy, r.iz);
+    vec3 phase = vec3(0.0, 0.33, 0.67);
+    vec3 c = 0.5 + 0.5 * cos(6.2831853 * (float(h % 997u) / 997.0 + phase));
+    if (sdeRegionFilled(fractal, h) == 0u)
+        c = mix(vec3(0.3), c, 0.35);
+    float half_band = sdeRegionHalfBand(fractal);
+    if (half_band > 0.0 && r.apart < half_band) {
+        float x = 1.0 - r.apart / half_band;
+        if (region_levels > 0)
+            x = floor(x * float(region_levels) + 0.5) / float(region_levels);
+        c = mix(c, vec3(1.0), 0.6 * x);
+    }
+    if (r.apart < 0.5)
+        c *= 0.2;
+    return c;
+}
+
 // How much the surface at p is the fractal's rather than the planet's: 1
 // where the fractal's distance is the nearer, fading across the blend.
 // (With regions this measures the fractal's unregioned copy.)
@@ -970,6 +1019,7 @@ void fragment()
     float t = length(mesh_world - ro);
     vec3 rd = (mesh_world - ro) / t;
     float steps = 0.0;
+    float mixed_steps = 0.0;
     vec3 p = mesh_world;
     ShadeCell shade;
     shade.on = false;
@@ -981,6 +1031,7 @@ void fragment()
     // Steps the ray took, counting a relaxed step as the steps it stands in
     // for, so that relaxing doesn't lighten step_occlusion.
     float steps = 0.0;
+    float mixed_steps = 0.0; // of those, steps in a mixed slice (cell walk only)
     // With regions, finding a point's region costs more than the fractal;
     // the walk remembers it, so only steps nearing a border search again.
     SdePlanet planet = world_planet();
@@ -1058,6 +1109,8 @@ void fragment()
             stride = d;
         t += stride;
         steps += omega;
+        if (cells && cell.mixed > 0)
+            mixed_steps += omega;
         omega = relax;
     }
     // Rays that run out of steps are grazing a ridge; count them as hits like
@@ -1133,7 +1186,7 @@ void fragment()
         EMISSION = albedo;
     }
 #endif
-    if (material_view != 0) {
+    if (material_view >= 1 && material_view <= 3) {
         albedo = trap_view(p, footprint * t);
         roughness = 0.9;
         occlusion = 1.0;
@@ -1146,7 +1199,13 @@ void fragment()
     AO_LIGHT_AFFECT = ao_light_affect;
     float fill = cave_fill * enclosed * mix(1.0, near, 0.5) * exp(-t / cave_fill_range);
     EMISSION = albedo * cave_fill_color * fill;
+    if (material_view == 5)
+        ALBEDO = debug_view(p, steps, mixed_steps, false);
 #ifndef MESHED
+    if (material_view == 4 || material_view == 6) {
+        ALBEDO = vec3(0.0);
+        EMISSION = debug_view(p, steps, mixed_steps, cells);
+    }
     if (shell_debug == 4) {
         // Steps in red, jumped rays in green, each /512 (for bench --mean).
         ALBEDO = vec3(0.0);

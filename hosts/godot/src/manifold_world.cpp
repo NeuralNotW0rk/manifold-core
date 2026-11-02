@@ -601,7 +601,7 @@ void ManifoldWorld::set_region_levels(int levels)
 
 void ManifoldWorld::set_material_view(int view)
 {
-    material_view_ = std::clamp(view, 0, 3);
+    material_view_ = std::clamp(view, 0, 6);
     update_raymarch_material();
 }
 
@@ -700,7 +700,7 @@ void ManifoldWorld::_bind_methods()
     ADD_PROPERTY(PropertyInfo(Variant::INT, "region_levels", godot::PROPERTY_HINT_RANGE, "0,16,1"),
                  "set_region_levels", "get_region_levels");
     ADD_PROPERTY(PropertyInfo(Variant::INT, "material_view", godot::PROPERTY_HINT_ENUM,
-                              "Materials,Trap axes,Trap radius,Trap depth"),
+                              "Materials,Trap axes,Trap radius,Trap depth,Steps,Regions,Mixed steps"),
                  "set_material_view", "get_material_view");
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", godot::PROPERTY_HINT_RESOURCE_TYPE, "Material"),
                  "set_material", "get_material");

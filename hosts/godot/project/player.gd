@@ -23,7 +23,8 @@ extends CharacterBody3D
 ## H has them shadow the raymarched world instead (`--chunks-shadow`); J has
 ## rays jump through shells around the ground (`--chunks-start`), and K cycles
 ## its debug views (jump distance, jump reason, steps). L cycles region bands
-## between smooth and 1 to 4 steps (ManifoldWorld.region_levels).
+## between smooth and 1 to 4 steps (ManifoldWorld.region_levels). M cycles
+## ManifoldWorld.material_view: materials, orbit traps, steps, regions, mixed steps.
 
 @export var world_path: NodePath
 @export var walk_speed := 6.0
@@ -166,6 +167,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_L:
 		world.region_levels = (world.region_levels + 1) % 5
 		print("region bands ", "smooth" if world.region_levels == 0 else "in %d steps" % world.region_levels)
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_M:
+		world.material_view = (world.material_view + 1) % 7
+		var names := ["materials", "trap axes", "trap radius", "trap depth", "steps", "regions", "mixed steps"]
+		print("view: ", names[world.material_view])
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_P:
 		_print_camera()
 
