@@ -456,6 +456,88 @@ float map(vec3 p, float detail)
     return sdeApplyCarveGrid(sdeWorld(world_planet(), world_fractal(), p, detail), p, carve_grid());
 }
 
+// Experimental (world_chunks.gd's start mode): ground lies only inside the
+// shells around it (ManifoldChunks.shell_cells), so once a ray is outside
+// every shell it can jump to where it next enters one, which another camera
+// renders as distances into shell_distances (0 where it meets none). Each
+// level's shell is open where the finer level's box cuts it, so a ray that
+// crosses into a level already inside its shell stops at the crossing.
+uniform bool shell_start = false;
+uniform sampler2D shell_distances : filter_nearest, repeat_disable;
+uniform float shell_cell = 1.0; // level 0's cells
+uniform float shell_cells = 1.0;
+uniform int shell_levels = 0;
+uniform vec3 shell_box_lo[16];
+uniform vec3 shell_box_hi[16];
+// 1 shows where each ray jumped to: red the metres mod 50, green per km,
+// blue for no jump. 2 shows why: blue a shell entry, green a level crossing,
+// yellow no jump. 4 writes steps / 512 to red emission (bench --mean).
+uniform int shell_debug = 0;
+// Experiment: confirm leaving the shell at the level's detail (true), or
+// trust the march's distance (false, to time the confirmation).
+uniform bool shell_confirm = true;
+
+// Where the ray inside [lo, hi] leaves it.
+float box_exit(vec3 ro, vec3 rd, vec3 lo, vec3 hi)
+{
+    vec3 far = mix(lo, hi, step(vec3(0.0), rd));
+    vec3 t = (far - ro) / rd;
+    return min(t.x, min(t.y, t.z));
+}
+
+// The nearest shell entry over the pixel's neighbours (the shell camera
+// draws front faces only, which rays meet entering a shell): this ray is
+// jittered up to a pixel from the one the shell camera traced. Half floats
+// round to within 2^-11; take off twice that. 1e30 where no shell is drawn.
+float shell_entry(vec2 uv)
+{
+    ivec2 size = textureSize(shell_distances, 0);
+    ivec2 c = ivec2(uv * vec2(size));
+    float entry = 1.0e30;
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++) {
+            float d = texelFetch(shell_distances, clamp(c + ivec2(x, y), ivec2(0), size - 1), 0).r;
+            if (d > 0.0)
+                entry = min(entry, d * (1.0 - 1.0 / 1024.0));
+        }
+    return entry;
+}
+
+// The finest level whose box holds p.
+int shell_level(vec3 p)
+{
+    for (int level = 0; level < shell_levels - 1; level++)
+        if (all(greaterThanEqual(p, shell_box_lo[level])) && all(lessThan(p, shell_box_hi[level])))
+            return level;
+    return shell_levels - 1;
+}
+
+// From a point at `from` outside every shell, the next place ground can be:
+// the next shell entry, or where the ray crosses into a coarser level already
+// inside its shell (whose shell is open there), or where the levels end.
+// An entry behind `from` says nothing about what's ahead: stay.
+float shell_jump(vec3 ro, vec3 rd, float from, float entry, out int why)
+{
+    why = 0;
+    if (entry <= from)
+        return from;
+    float to = min(entry, box_exit(ro, rd, shell_box_lo[shell_levels - 1], shell_box_hi[shell_levels - 1]));
+    float cell = shell_cell;
+    for (int level = 1; level < shell_levels; level++) {
+        cell *= 2.0;
+        float crossing = box_exit(ro, rd, shell_box_lo[level - 1], shell_box_hi[level - 1]);
+        if (crossing <= from)
+            continue;
+        if (crossing >= to)
+            break;
+        if (map(ro + rd * crossing, cell) < shell_cells * cell) {
+            why = 2;
+            return crossing;
+        }
+    }
+    return max(to, from);
+}
+
 // The world for shading around a hit: within the hit's cell (see ray_cell)
 // its own world, with no search for the region; beyond the cell's nearest
 // wall or join, which a sample can cross, the world as map has it.
@@ -913,6 +995,12 @@ void fragment()
     float omega = relax;
     float last = 0.0;
     float stride = 0.0;
+    // Shells (see shell_start): once the march is outside every shell, it
+    // jumps to the next place ground can be, once.
+    int start_why = -1;
+    bool shell_pending = shell_start && shell_levels > 0;
+    float shell_entry_t = shell_pending ? shell_entry(SCREEN_UV) : 1.0e30;
+    float start_t = 0.0;
     for (int i = 0; i < max_steps && t < max_distance; i++) {
         float world;
         float from = t;
@@ -940,6 +1028,26 @@ void fragment()
         if (d < sdeHitThreshold(t)) {
             hit = true;
             break;
+        }
+        if (shell_pending) {
+            int level = shell_level(q);
+            float cell_l = shell_cell * exp2(float(level));
+            float offset = shell_cells * cell_l;
+            // The march's distance is a cheap first test; the shell was
+            // meshed at the level's detail, so confirm at that.
+            if (d >= offset && (!shell_confirm || map(q, cell_l) >= offset)) {
+                shell_pending = false;
+                float to = shell_jump(ro, rd, t, shell_entry_t, start_why);
+                if (to > t) {
+                    start_t = to;
+                    t = to;
+                    last = 0.0;
+                    stride = 0.0;
+                    omega = 1.0;
+                    cell.exit = -1.0;
+                    continue;
+                }
+            }
         }
         last = d;
         stride = d * omega;
@@ -1015,6 +1123,16 @@ void fragment()
     // Broad light and dark patches, so repeats don't line up into a grid.
     albedo *= mix(0.8, 1.1, sdeRegionNoise(p * (1.0 / 23.0), 233u).x);
     albedo *= mix(1.0, mix(1.0 - strata_tone, 1.0 + 0.5 * strata_tone, strata), fractal_own);
+#ifndef MESHED
+    if (shell_debug == 2) {
+        albedo = start_t < 0.0 ? vec3(1.0) : start_why == 1 ? vec3(1.0, 0.0, 0.0) : start_why == 2 ? vec3(0.0, 1.0, 0.0) : start_why == 0 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 1.0, 0.0);
+        EMISSION = albedo;
+    }
+    if (shell_debug == 1) {
+        albedo = vec3(fract(start_t / 50.0), start_t / 1000.0, start_t > 0.0 ? 0.0 : 1.0);
+        EMISSION = albedo;
+    }
+#endif
     if (material_view != 0) {
         albedo = trap_view(p, footprint * t);
         roughness = 0.9;
@@ -1028,6 +1146,13 @@ void fragment()
     AO_LIGHT_AFFECT = ao_light_affect;
     float fill = cave_fill * enclosed * mix(1.0, near, 0.5) * exp(-t / cave_fill_range);
     EMISSION = albedo * cave_fill_color * fill;
+#ifndef MESHED
+    if (shell_debug == 4) {
+        // Steps in red, jumped rays in green, each /512 (for bench --mean).
+        ALBEDO = vec3(0.0);
+        EMISSION = vec3(steps / 512.0, float(start_why >= 0) / 512.0, 0.0);
+    }
+#endif
     hit_world = p;
     hit_normal = n;
     hit_t = t;

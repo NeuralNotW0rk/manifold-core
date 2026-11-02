@@ -11,14 +11,22 @@ extends Node
 ## sun's march, and the rest march only sun_steps steps or sun_reach metres
 ## for the detail and contact shadows the maps miss.
 ##
+## Starting, they mesh a shell around the ground (ManifoldChunks.shell_cells)
+## that a second camera renders as distances, and the raymarcher starts each
+## ray where it meets the shell (shell_start in terrain.gdshader).
+##
 ## Experimental. `--chunks` draws them beside the raymarcher, `--chunks-only`
-## instead of it, `--chunks-shadow` shadows with them (`--sun-steps N`,
+## instead of it, `--chunks-start` starts rays at them (`--shell-cells K`,
+## default 1), `--chunks-shadow` shadows with them (`--sun-steps N`,
 ## `--sun-reach M`, `--sun-range M` for the maps' range). `--lod-cell M`,
 ## `--lod-chunk N`, `--lod-levels N` and `--lod-radius N` set ManifoldChunks'
 ## cell_size, chunk_cells, levels and radius. C toggles drawing them instead
 ## of the raymarcher, H shadowing with them.
 
-enum Mode { DRAW_BESIDE, DRAW_ONLY, SHADOW }
+enum Mode { DRAW_BESIDE, DRAW_ONLY, SHADOW, START }
+
+## The render layer only the shell camera sees.
+const SHELL_LAYER := 1 << 19
 
 @export var world_path: NodePath
 @export var sun_path: NodePath
@@ -29,6 +37,7 @@ enum Mode { DRAW_BESIDE, DRAW_ONLY, SHADOW }
 ## How far the sun's shadow maps reach (Godot's default, 100 m, stops short
 ## of most of what can shadow the view).
 @export var sun_range := 800.0
+@export var shell_cells := 1.0
 
 var _world: Node
 var _sun: DirectionalLight3D
@@ -37,6 +46,9 @@ var _material := ShaderMaterial.new()
 var _source: Shader
 var _sun_range_before := -1.0
 var _was_shadowing := false
+var _shell_material := ShaderMaterial.new()
+var _shell_viewport: SubViewport
+var _shell_camera: Camera3D
 
 
 func _ready() -> void:
@@ -49,19 +61,24 @@ func _ready() -> void:
 		mode = Mode.DRAW_ONLY
 	if "--chunks-shadow" in args:
 		mode = Mode.SHADOW
-	enabled = enabled or "--chunks" in args or "--chunks-only" in args or "--chunks-shadow" in args
+	if "--chunks-start" in args:
+		mode = Mode.START
+	for flag in ["--chunks", "--chunks-only", "--chunks-shadow", "--chunks-start"]:
+		enabled = enabled or flag in args
 	_chunks = ManifoldChunks.new()
 	for flag in [["--lod-cell", "cell_size"], ["--lod-chunk", "chunk_cells"], ["--lod-levels", "levels"],
 			["--lod-radius", "radius"]]:
 		var at := args.find(flag[0])
 		if at >= 0 and at + 1 < args.size():
 			_chunks.set(flag[1], float(args[at + 1]) if flag[1] == "cell_size" else int(args[at + 1]))
-	for flag in [["--sun-steps", "sun_steps"], ["--sun-reach", "sun_reach"], ["--sun-range", "sun_range"]]:
+	for flag in [["--sun-steps", "sun_steps"], ["--sun-reach", "sun_reach"], ["--sun-range", "sun_range"],
+			["--shell-cells", "shell_cells"]]:
 		var at := args.find(flag[0])
 		if at >= 0 and at + 1 < args.size():
 			set(flag[1], float(args[at + 1]) if flag[1] != "sun_steps" else int(args[at + 1]))
 	add_child(_chunks)
 	_chunks.world_path = _chunks.get_path_to(_world)
+	_shell_material.shader = preload("res://shell_distance.gdshader")
 
 
 # The quad's copy of the raymarch material, which ManifoldWorld keeps current.
@@ -96,8 +113,19 @@ func _process(_delta: float) -> void:
 		elif not shadowing and _sun_range_before >= 0.0:
 			_sun.directional_shadow_max_distance = _sun_range_before
 			_sun_range_before = -1.0
+	var starting := enabled and mode == Mode.START
+	draw.set_shader_parameter("shell_start", starting)
 	if not enabled:
 		return
+	# Shells for starting, the surface otherwise.
+	var shell := shell_cells if starting else 0.0
+	if _chunks.shell_cells != shell:
+		_chunks.shell_cells = shell
+	if starting:
+		_update_shells(draw)
+		return
+	if _chunks.layers != 1:
+		_chunks.layers = 1
 	var cast := GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY if shadowing \
 			else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	if _chunks.cast_shadow != cast:
@@ -114,3 +142,58 @@ func _process(_delta: float) -> void:
 		var value: Variant = draw.get_shader_parameter(u.name)
 		if value != null:
 			_material.set_shader_parameter(u.name, value)
+
+
+# Draws the shells for the shell camera alone, keeps it where the main camera
+# is, and tells the raymarcher where they are.
+func _update_shells(draw: ShaderMaterial) -> void:
+	var main := get_viewport()
+	var camera := main.get_camera_3d()
+	if not camera:
+		return
+	camera.cull_mask &= ~SHELL_LAYER
+	if _chunks.layers != SHELL_LAYER:
+		_chunks.layers = SHELL_LAYER
+	if _chunks.cast_shadow != GeometryInstance3D.SHADOW_CASTING_SETTING_OFF:
+		_chunks.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if _chunks.material != _shell_material:
+		_chunks.material = _shell_material
+	if not _shell_viewport:
+		_shell_viewport = SubViewport.new()
+		# Half floats, linear: the distances as written.
+		_shell_viewport.use_hdr_2d = true
+		_shell_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+		_shell_viewport.positional_shadow_atlas_size = 0
+		_shell_camera = Camera3D.new()
+		_shell_camera.cull_mask = SHELL_LAYER
+		var env := Environment.new()
+		env.background_mode = Environment.BG_COLOR
+		env.background_color = Color(0.0, 0.0, 0.0)
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
+		env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+		_shell_camera.environment = env
+		_shell_viewport.add_child(_shell_camera)
+		add_child(_shell_viewport)
+	# The raymarcher's pixels: the main view at its 3D scale.
+	var size := Vector2i((Vector2(main.get_visible_rect().size) * main.scaling_3d_scale).round())
+	if _shell_viewport.size != size:
+		_shell_viewport.size = size
+	_shell_camera.global_transform = camera.global_transform
+	_shell_camera.keep_aspect = camera.keep_aspect
+	_shell_camera.fov = camera.fov
+	_shell_camera.near = camera.near
+	_shell_camera.far = camera.far
+	var lo := PackedVector3Array()
+	var hi := PackedVector3Array()
+	lo.resize(16)
+	hi.resize(16)
+	for level in _chunks.levels:
+		var box: AABB = _chunks.get_level_box(level)
+		lo[level] = box.position
+		hi[level] = box.end
+	draw.set_shader_parameter("shell_distances", _shell_viewport.get_texture())
+	draw.set_shader_parameter("shell_cell", _chunks.cell_size)
+	draw.set_shader_parameter("shell_cells", shell_cells)
+	draw.set_shader_parameter("shell_levels", _chunks.levels)
+	draw.set_shader_parameter("shell_box_lo", lo)
+	draw.set_shader_parameter("shell_box_hi", hi)

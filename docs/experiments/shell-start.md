@@ -115,8 +115,14 @@ can claim more room than there is.
 
 ## Border camera with level-of-detail shells
 
-The scene's world (Mandelbox at the planet's radius, regions at default
-jitter 0.3) and the border camera (`--camera
+**Correction:** this section's world is not the scene's. It used
+`mf_fractal_preset`'s Mandelbox, fitted inside the planet at 235.8 m per
+unit; the scene's is 416.7 m per unit (bound 4417 m). From the camera below
+there is mostly sky here, while the scene has ground 1.6 m below. The Godot
+section below measures the scene itself.
+
+The preset Mandelbox at the planet's radius, regions at default jitter 0.3,
+and the border camera (`--camera
 -1206.921,1620.154,1554.671,-0.45783,-0.65717,0.59876`, 75 degree vertical
 field of view). A scratchpad `view_check.cpp` meshes the real chunks
 (`mf_lod_chunks`, `mf_lod_mesh_chunk` with `shell_cells`: 0.5 m cells,
@@ -162,7 +168,54 @@ under these ratios. Shadow rays start inside the shells, so they would need
 a separate trick: skip from where they leave a shell to the next shell, as
 seen from the sun.
 
+## Godot: the border camera in the scene
+
+`--chunks-start` (world_chunks.gd): ManifoldChunks meshes shells
+(`shell_cells` 1, 0.5 m cells, 8 levels, radius 4: 3648 chunks, 0.7 M
+triangles, 14 s of worker time). The chunks go on a render layer only a
+second camera sees. It sits in a SubViewport with half-float output and
+renders front faces only, unshaded, writing each pixel's distance:
+`shell_distance.gdshader`. The raymarcher (`shell_start` in
+terrain.gdshader) reads the nearest entry over the pixel's 3x3
+neighbourhood, because FSR2 jitters its rays.
+
+The camera stands 1.6 m above the ground, inside the finest shell, as a
+walking camera nearly always will. So rays don't start at the shell. They
+march from the camera, and the first time a step is outside the shell of the
+level it's in, they jump: to the next shell entry, to a crossing into a
+coarser level already inside its shell, or to where the levels end. The march's
+distance is a cheap first test; a second evaluation at the level's detail
+(the field the shell was meshed from) confirms it.
+
+Scene world, 150 m smooth transition, native 1152x648, RTX 4070 Ti SUPER, GPU ms:
+
+| | No shells | Shells | Shells, no confirmation (unsafe) |
+|---|---|---|---|
+| Frame | 92.8 | 96.9 | |
+| Frame, sun shadows off | 63.8 | 65.5 | 62.0 |
+| Steps per pixel (relaxed steps weighted) | 166.6 | 134.0 | 132.9 |
+
+Images match except that fractal faces are slightly lighter where rays took
+fewer steps (step_occlusion). About 70% of the frame jumps. Ground near the
+camera is hit before the ray leaves the finest shell.
+
+So 20% fewer steps buys at most 3% of the march, and the confirmation costs
+more than that. The steps skipped are cheap: open space, where the region
+search is skipped (`sdeRegionClear`). The expensive ones are near surfaces
+inside the band, where each evaluation pays for two worlds, and a shell
+can't skip those. The jump's own evaluations go through `map`'s full
+region search, which the cell walk avoids. Not tried: confirming through
+the cell walk's world instead of `map`, and FSR2.
+
+The shell camera's own render is extra on top of these numbers (the GPU time
+measured is the main viewport's).
+
 ## Conclusion
+
+In the scene at the border camera, shells don't pay: they remove a fifth of
+the view march's steps, but only the cheap ones, and the frame gets no
+faster. The cost of a smooth band is in evaluating two worlds near the
+surface, which no starting point avoids.
 
 On fractals, the shell can't shorten the final approach, and that's where
 the steps are. The outer shell alone saves 15-50% of CPU steps. GPU time

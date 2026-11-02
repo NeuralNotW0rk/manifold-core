@@ -52,6 +52,13 @@ public:
     int get_levels() const { return int(lod_.levels); }
     void set_radius(int radius);
     int get_radius() const { return int(lod_.radius); }
+    // mf_lod_params.shell_cells: above 0, each level meshes the shell this
+    // many of its cells out from the surface instead of the surface.
+    void set_shell_cells(float cells);
+    float get_shell_cells() const { return lod_.shell_cells; }
+    // VisualInstance3D.layers for every chunk, so a camera can see them alone.
+    void set_layers(int layers);
+    int get_layers() const { return layers_; }
     // Drawn on every chunk, as its material_override.
     void set_material(const godot::Ref<godot::Material>& material);
     godot::Ref<godot::Material> get_material() const { return material_; }
@@ -68,6 +75,10 @@ public:
     int64_t get_triangle_count() const { return triangle_count_; }
     // Worker milliseconds spent meshing, summed over every chunk built.
     double get_build_ms() const { return build_ms_; }
+    // Level `level`'s box (its chunks' extent, the finer levels' boxes
+    // inside it) around the viewer, in the world's space; empty before the
+    // first frame.
+    godot::AABB get_level_box(int level) const;
 
 protected:
     static void _bind_methods();
@@ -102,6 +113,8 @@ private:
     mf_lod_params lod_{1.0f, 16, 7, 2};
     godot::Ref<godot::Material> material_;
     int cast_shadow_ = godot::GeometryInstance3D::SHADOW_CASTING_SETTING_ON;
+    int layers_ = 1;
+    std::vector<godot::AABB> level_boxes_;
 
     mf_context* snapshot_ = nullptr; // shared, read only, by every job
     uint64_t snapshot_version_ = 0;

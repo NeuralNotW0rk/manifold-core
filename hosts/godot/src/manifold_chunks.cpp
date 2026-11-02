@@ -122,6 +122,16 @@ void ManifoldChunks::_process(double)
         ++running;
     }
 
+    // Each level's box, from its chunks' extent.
+    level_boxes_.assign(lod_.levels, godot::AABB());
+    std::vector<bool> seen(lod_.levels, false);
+    for (const mf_chunk& c : wanted_) {
+        const float size = lod_.cell_size * float(lod_.chunk_cells) * float(1u << c.level);
+        const godot::AABB box(Vector3(float(c.x), float(c.y), float(c.z)) * size, Vector3(size, size, size));
+        level_boxes_[c.level] = seen[c.level] ? level_boxes_[c.level].merge(box) : box;
+        seen[c.level] = true;
+    }
+
     wanted_count_ = int(count);
     drawn_count_ = 0;
     pending_count_ = 0;
@@ -207,6 +217,7 @@ void ManifoldChunks::install(const Job& job)
     instance->set_mesh(mesh);
     instance->set_material_override(material_);
     instance->set_cast_shadows_setting(godot::GeometryInstance3D::ShadowCastingSetting(cast_shadow_));
+    instance->set_layer_mask(uint32_t(layers_));
     add_child(instance, false, INTERNAL_MODE_FRONT);
     entry.instance = instance;
     entry.triangles = job.indices.size() / 3;
@@ -245,6 +256,25 @@ void ManifoldChunks::set_radius(int radius)
     lod_.radius = uint32_t(std::clamp(radius + radius % 2, 2, 16));
 }
 
+void ManifoldChunks::set_shell_cells(float cells)
+{
+    clear_chunks();
+    lod_.shell_cells = std::max(cells, 0.0f);
+}
+
+void ManifoldChunks::set_layers(int layers)
+{
+    layers_ = layers;
+    for (auto& [key, entry] : entries_)
+        if (entry.instance)
+            entry.instance->set_layer_mask(uint32_t(layers_));
+}
+
+godot::AABB ManifoldChunks::get_level_box(int level) const
+{
+    return level >= 0 && size_t(level) < level_boxes_.size() ? level_boxes_[size_t(level)] : godot::AABB();
+}
+
 void ManifoldChunks::set_material(const godot::Ref<godot::Material>& material)
 {
     material_ = material;
@@ -279,6 +309,11 @@ void ManifoldChunks::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_levels"), &ManifoldChunks::get_levels);
     ClassDB::bind_method(D_METHOD("set_radius", "radius"), &ManifoldChunks::set_radius);
     ClassDB::bind_method(D_METHOD("get_radius"), &ManifoldChunks::get_radius);
+    ClassDB::bind_method(D_METHOD("set_shell_cells", "cells"), &ManifoldChunks::set_shell_cells);
+    ClassDB::bind_method(D_METHOD("get_shell_cells"), &ManifoldChunks::get_shell_cells);
+    ClassDB::bind_method(D_METHOD("set_layers", "layers"), &ManifoldChunks::set_layers);
+    ClassDB::bind_method(D_METHOD("get_layers"), &ManifoldChunks::get_layers);
+    ClassDB::bind_method(D_METHOD("get_level_box", "level"), &ManifoldChunks::get_level_box);
     ClassDB::bind_method(D_METHOD("set_material", "material"), &ManifoldChunks::set_material);
     ClassDB::bind_method(D_METHOD("get_material"), &ManifoldChunks::get_material);
     ClassDB::bind_method(D_METHOD("set_cast_shadow", "setting"), &ManifoldChunks::set_cast_shadow);
@@ -302,6 +337,10 @@ void ManifoldChunks::_bind_methods()
                  "get_levels");
     ADD_PROPERTY(PropertyInfo(Variant::INT, "radius", godot::PROPERTY_HINT_RANGE, "2,16,2"), "set_radius",
                  "get_radius");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shell_cells", godot::PROPERTY_HINT_RANGE, "0,4,0.25"),
+                 "set_shell_cells", "get_shell_cells");
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "layers", godot::PROPERTY_HINT_LAYERS_3D_RENDER), "set_layers",
+                 "get_layers");
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "material", godot::PROPERTY_HINT_RESOURCE_TYPE, "Material"),
                  "set_material", "get_material");
     ADD_PROPERTY(PropertyInfo(Variant::INT, "cast_shadow", godot::PROPERTY_HINT_ENUM,
