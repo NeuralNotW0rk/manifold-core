@@ -58,11 +58,34 @@ border camera K 1000 differs from smooth in shape, with no seams (plane
 weights, at most 3 neighbours); K 10 cuts ledges into the nearby ground,
 where the regions disagree by more than 10 m.
 
+## Where the time goes
+
+Same cameras and settings. "No shadows" is `sun_shadows` 0; "march" also has
+`debug_cheap_shade` (no normals, openness or fractal material), so it's the
+view march and texturing. GPU ms:
+
+| | Full | No shadows | March | Shadows | Shading |
+|---|---|---|---|---|---|
+| Border, smooth | 94.1 | 64.4 | 57.9 | 29.6 | 6.5 |
+| Border, 1 slice | 68.4 | 43.3 | 33.5 | 25.1 | 9.8 |
+| Border, smooth by cells (K 1e6) | 70.9 | 43.7 | 35.1 | 27.3 | 8.6 |
+| Griffin's, smooth | 50.5 | 30.2 | 23.6 | 20.3 | 6.6 |
+| Griffin's, 1 slice | 38.0 | 22.9 | 14.8 | 15.0 | 8.2 |
+| Griffin's, smooth by cells | 42.0 | 23.9 | 15.9 | 18.1 | 8.0 |
+
+View-ray steps per pixel (material_view 7, `--mean`): border 166.6 smooth,
+137.6 one slice, 166.4 by cells; Griffin's 60.1, 33.0, 57.7. The cell walk
+takes as many steps as the smooth walk, just cheaper ones, and only about 2
+per pixel end at a cell's exit. The smooth band takes more steps than a
+slice (its weights vary, a slice's don't), but the march costs nearly the
+same. Sun shadows are now the largest part, about 40% of the frame.
+
 ## Open
 
 - Make "smooth through the cell walk" its own mode, with no reach: the CPU
   would need the same plane-distance weights so collision matches.
 - More than 3 neighbours in a band are left out (where 4 or more regions
   meet).
-- Why the cell walk takes more steps on fractal faces than the smooth walk
-  (relaxation resets at cell exits, or the band edge as a join).
+- Sun shadows: the largest share now. A smaller sun_march_steps budget
+  (96 to 48 cost about 5 ms and was nearly invisible before), or one-sided
+  bands, which halve the area where every evaluation pays for two worlds.

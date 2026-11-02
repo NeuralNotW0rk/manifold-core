@@ -119,6 +119,9 @@ varying vec3 mesh_world;
 // 4 to 6 are debug views of the march and regions (see debug_view).
 // ManifoldWorld.material_view sets it.
 uniform int material_view = 0;
+// Timing aid: skip the shading's distance evaluations (normals, openness,
+// the fractal's material), so the frame is about the march alone.
+uniform bool debug_cheap_shade = false;
 
 // The material palette, one material per layer: hosts/godot/fetch_palette.cmake
 // builds it, and project.godot's shader globals point here.
@@ -1095,6 +1098,7 @@ void fragment()
     vec3 rd = (mesh_world - ro) / t;
     float steps = 0.0;
     float mixed_steps = 0.0;
+    float exit_steps = 0.0;
     vec3 p = mesh_world;
     ShadeCell shade;
     shade.on = false;
@@ -1107,6 +1111,7 @@ void fragment()
     // for, so that relaxing doesn't lighten step_occlusion.
     float steps = 0.0;
     float mixed_steps = 0.0; // of those, steps in a mixed slice (cell walk only)
+    float exit_steps = 0.0; // and steps cut short at a cell's exit
     // With regions, finding a point's region costs more than the fractal;
     // the walk remembers it, so only steps nearing a border search again.
     SdePlanet planet = world_planet();
@@ -1186,6 +1191,8 @@ void fragment()
         steps += omega;
         if (cells && cell.mixed > 0)
             mixed_steps += omega;
+        if (cells && cell.exit > 0.0 && cell.exit - t <= world + 1.0e-4)
+            exit_steps += 1.0;
         omega = relax;
     }
     // Rays that run out of steps are grazing a ridge; count them as hits like
@@ -1201,19 +1208,19 @@ void fragment()
     if (cells)
         shade.cell = ray_cell(planet, fractal, p, rd, 0.0);
 #endif
-    vec3 n = sde_normal(shade, p, 0.001 * t + 0.01, footprint * t);
+    vec3 n = debug_cheap_shade ? -rd : sde_normal(shade, p, 0.001 * t + 0.01, footprint * t);
     // The shape's orientation a few metres across, for choosing materials:
     // per pixel, every bump of a fractal would flip the slope and switch
     // material.
     float shape_scale = max(4.0, 0.03 * t);
-    vec3 shape = sde_normal(shade, p, shape_scale, shape_scale);
+    vec3 shape = debug_cheap_shade ? n : sde_normal(shade, p, shape_scale, shape_scale);
     // Near occlusion shades crevices; openness and the ray's steps say how
     // enclosed the place is. The fill takes the near term only halfway, so
     // it shades the cave's shape without dimming it all.
     float near = 1.0;
     if (ao_strength > 0.0)
         near = sde_ao(shade, p, n, max(ao_radius * t, 0.05), footprint * t);
-    float open = sde_openness(shade, p, shape, footprint * t);
+    float open = debug_cheap_shade ? 1.0 : sde_openness(shade, p, shape, footprint * t);
     float enclosed = 1.0 - step_occlusion * min(steps / 96.0, 1.0);
     if (openness > 0.0)
         enclosed *= mix(1.0, open, openness);
@@ -1224,7 +1231,7 @@ void fragment()
     vec4 w1;
     vec4 w2;
     terrain_weights(p, shape, up, height, open, w0, w1, w2);
-    float fractal_own = fractal_share(p, footprint * t);
+    float fractal_own = debug_cheap_shade ? 0.0 : fractal_share(p, footprint * t);
     float trap_c = 1.0e20;
     float strata = 1.0;
     if (fractal_own > 0.0) {
@@ -1280,6 +1287,13 @@ void fragment()
     if (material_view == 4 || material_view == 6) {
         ALBEDO = vec3(0.0);
         EMISSION = debug_view(p, steps, mixed_steps, cells);
+        if (material_view == 6)
+            EMISSION.b = exit_steps / 128.0;
+    }
+    if (material_view == 7) {
+        // Timing aid for bench --mean: steps / 512 in red, linear.
+        ALBEDO = vec3(0.0);
+        EMISSION = vec3(steps / 512.0, exit_steps / 512.0, 0.0);
     }
     if (shell_debug == 4) {
         // Steps in red, jumped rays in green, each /512 (for bench --mean).
