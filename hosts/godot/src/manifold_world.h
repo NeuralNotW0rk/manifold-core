@@ -113,6 +113,11 @@ public:
     // the fractal's orbit traps (1 axes, 2 radius, 3 depth; see SdeOrbitTrap),
     // or of the march and regions (4 steps, 5 regions and bands, 6 steps in
     // mixed slices; see debug_view in terrain.gdshader).
+    // Most steps each pixel's march toward the sun takes (the shader's
+    // sun_march_steps); a march out of steps counts as shadowed, so fewer
+    // darken deep, cluttered places, and region bands, whose rays take many.
+    void set_sun_march_steps(int steps);
+    int get_sun_march_steps() const { return sun_march_steps_; }
     void set_material_view(int view);
     int get_material_view() const { return material_view_; }
     // Region bands in steps: 0 smooth, else this many slices of constant
@@ -178,6 +183,7 @@ private:
     int material_view_ = 0;
     int region_levels_ = 0;
     float region_reach_ = 0.0f;
+    int sun_march_steps_ = 96;
     godot::Ref<godot::Material> material_;
     godot::Ref<godot::ShaderMaterial> raymarch_material_; // as set; never modified
     godot::Ref<godot::ShaderMaterial> draw_material_;     // the copy the quad draws with

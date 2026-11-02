@@ -114,8 +114,11 @@ func _process(_delta: float) -> void:
 	if shadowing != _was_shadowing:
 		_was_shadowing = shadowing
 		draw.set_shader_parameter("sun_shadow_maps", shadowing)
-		draw.set_shader_parameter("sun_march_steps", sun_steps if shadowing else 96)
+		draw.set_shader_parameter("sun_march_steps", sun_steps if shadowing else _world.sun_march_steps)
 		draw.set_shader_parameter("sun_march_distance", sun_reach if shadowing else 20000.0)
+	# The world sets its own sun_march_steps whenever it updates the material.
+	if shadowing:
+		draw.set_shader_parameter("sun_march_steps", sun_steps)
 	if _sun:
 		draw.set_shader_parameter("sun_direction", _sun.global_basis.z)
 		if shadowing and _sun_range_before < 0.0:
