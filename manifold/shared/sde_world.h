@@ -554,11 +554,14 @@ SDE_FN float sdeRegionSumFinish(SdeFractal fractal, SdeRegionQuery r, SdeRegionS
     float inner = 2.0f * abs(f) / (sl + sqrt(sl * sl + 4.0f * k * abs(f)));
     bool capped = SDE_REGION_LEVELS == 0u && SDE_REGION_REACH > 0.0f;
     if (capped) {
-        // F = own + sum of w c, |c| <= K: the first part changes by at most
-        // 1 per metre (the clamped terms drop out of a weighted mean), the
-        // second by at most K times the weights' slopes, 2 n g.
+        // F is a weighted mean of v = own + clamp(d - own, +-K), whose
+        // spread is at most the d's (hi - lo) and at most 2 K: the bound
+        // above with that spread, and at worst slope 1 + 2 k K.
         f = s.own + f;
-        inner = abs(f) / (1.0f + 2.0f * k * SDE_REGION_REACH);
+        float spread = min(s.hi - s.lo, 2.0f * SDE_REGION_REACH);
+        sl = 1.0f + k * spread;
+        inner = 2.0f * abs(f) / (sl + sqrt(sl * sl + 4.0f * k * abs(f)));
+        inner = max(inner, abs(f) / (1.0f + 2.0f * k * SDE_REGION_REACH));
     }
     if (s.signs != 3u)
         inner = max(inner, s.nearest);

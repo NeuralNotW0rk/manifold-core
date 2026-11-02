@@ -31,26 +31,38 @@ neighbours; and the field is divided by its slope bound.
 
 ## Result
 
+First, with the field divided by its worst slope, 1 + 2 n g K, everywhere
+in a band (see the commit history), the fractal's faces in the band took many
+more steps. The table below is with the step bound smooth uses (sdeRegionSumFinish):
+the spread of the blended values (at most 2 K, and the
+regions' own hi - lo), and where every region is air, the nearest
+region's distance.
+
 GPU ms, 150 m transition, native 1152x648, RTX 4070 Ti SUPER:
 
-| Camera | Smooth | 1 slice | K 5 | K 10 | K 20 | K 40 |
+| Camera | Smooth | 1 slice | K 5 | K 10 | K 40 | K 1000 (uncapped) |
 |---|---|---|---|---|---|---|
-| Border (`-1206.921,1620.154,1554.671,-0.45783,-0.65717,0.59876`) | 94.7 | 68.4 | 73.8 | 75.9 | 79.9 | 86.8 |
-| Griffin's (`-749.934,1565.208,2031.958,-0.70446,-0.05892,-0.70730`) | 50.8 | 38.1 | 44.2 | 43.7 | 43.6 | 44.7 |
+| Border (`-1206.921,1620.154,1554.671,-0.45783,-0.65717,0.59876`) | 94.7 | 68.4 | 67.8 | 70.8 | 70.5 | 70.9 |
+| Griffin's (`-749.934,1565.208,2031.958,-0.70446,-0.05892,-0.70730`) | 50.8 | 38.1 | 44.5 | 43.6 | 42.2 | 42.8 |
 
-At Griffin's camera, K 10 looks close to smooth: the ground keeps its morph,
-and a few fractal shards near the wall show cuts. The 1-slice band shows
-terraces. At the border camera the ground itself disagrees by more than 10 m
-in places, so K 10 cuts ledges into the nearby ground.
+**The cap doesn't matter; the cell walk does.** At K 1000 nothing is
+clamped: it is the smooth band, by plane-distance weights, walked cell by
+cell. It costs the same as K 10, and close to the 1-slice band. The smooth
+walk searches for regions at every step in a band; the cell walk finds them
+once per cell. Its steps are no fewer (the steps view shows more on the
+fractal's faces than smooth), but each is cheaper.
 
-Two things keep large K from matching smooth: the weights are by plane
-distance, not smooth's measure, and dividing by the slope bound adds steps,
-which darkens surfaces through step_occlusion (K 40 at the border camera
-renders visibly darker).
+Look: at Griffin's camera K 1000 matches smooth by eye; K 10 cuts a few
+fractal shards near the wall; the 1-slice band shows terraces. At the
+border camera K 1000 differs from smooth in shape, with no seams (plane
+weights, at most 3 neighbours); K 10 cuts ledges into the nearby ground,
+where the regions disagree by more than 10 m.
 
 ## Open
 
-- Count steps for step_occlusion before the slope division, so shading
-  doesn't depend on K.
-- Weights by smooth's measure, if large K should look like smooth.
-- The CPU (collision, queries) still uses the plain weighted mean.
+- Make "smooth through the cell walk" its own mode, with no reach: the CPU
+  would need the same plane-distance weights so collision matches.
+- More than 3 neighbours in a band are left out (where 4 or more regions
+  meet).
+- Why the cell walk takes more steps on fractal faces than the smooth walk
+  (relaxation resets at cell exits, or the band edge as a join).

@@ -409,13 +409,22 @@ float ray_cell_world(SdePlanet planet, SdeFractal fractal, RayCell c, vec3 p, fl
         return world;
     if (region_levels == 0 && region_reach > 0.0) {
         // own + sum of w clamp(d - own, +-K), w = u / (1 + sum of u), u by
-        // the plane distance to each wall. Its slope is at most 1 + 2 n g K
-        // (g the slope of u), so that's divided out to keep steps safe.
+        // the plane distance to each wall. As a weighted mean of v = own +
+        // clamp(...) (0 for the own region), its slope is at most 1 + n g
+        // times the v's spread (g the slope of u), as for the plain band
+        // (see sdeRegionSumFinish), but the spread is at most 2 K. The
+        // spread grows by at most 2 per metre, so F can't reach 0 before
+        // s r + n g r^2 = |F|; nor, slope 1 + 2 n g K at most, before
+        // |F| / that. The step is the larger, signed as F.
         float half_band = sdeRegionHalfBand(fractal);
         vec3 og = (p - planet.center) / fractal.regionSize;
         float own2 = dot(c.site, c.site);
         float sum = 0.0;
         float weights = 1.0;
+        float lo = 0.0; // the least and greatest v, the own region's 0 included
+        float hi = 0.0;
+        float nearest = abs(world); // the least |d|, and whether every d is air
+        bool air = world >= 0.0;
         for (int k = 0; k < c.mixed; k++) {
             vec3 s = c.mix_site[k];
             vec3 across = s - c.site;
@@ -432,11 +441,25 @@ float ray_cell_world(SdePlanet planet, SdeFractal fractal, RayCell c, vec3 p, fl
             float gc = 0.0;
             if (g.filled == 1u)
                 gc = sdeFractalIn(fractal, g, p, detail);
-            sum += u * clamp(sdeRegionDistance(fractal, g, a, gc) - world, -region_reach, region_reach);
+            float d = sdeRegionDistance(fractal, g, a, gc);
+            nearest = min(nearest, abs(d));
+            air = air && d >= 0.0;
+            float v = clamp(d - world, -region_reach, region_reach);
+            lo = min(lo, v);
+            hi = max(hi, v);
+            sum += u * v;
             weights += u;
         }
-        float slope = 1.0 + 2.0 * float(c.mixed) * (1.5 / half_band) * region_reach;
-        return (world + sum / weights) / slope;
+        float f = world + sum / weights;
+        float k = float(c.mixed) * (1.5 / half_band);
+        float s = 1.0 + k * (hi - lo);
+        float r = 2.0 * abs(f) / (s + sqrt(s * s + 4.0 * k * abs(f)));
+        r = max(r, abs(f) / (1.0 + 2.0 * k * region_reach));
+        // Each own + v lies between own and that region's d, so where every
+        // d is air, F can't be 0 before one of them is: nearest away.
+        if (air)
+            r = max(r, nearest);
+        return f < 0.0 ? -r : r;
     }
     float weighted = world;
     float weights = 1.0;
