@@ -12,8 +12,10 @@ extends Node
 ## for the detail and contact shadows the maps miss.
 ##
 ## Starting, they mesh a shell around the ground (ManifoldChunks.shell_cells)
-## that a second camera renders as distances, and the raymarcher starts each
-## ray where it meets the shell (shell_start in terrain.gdshader).
+## that a second camera renders as distances, and the raymarcher's rays jump
+## through the space outside the shells (shell_start in terrain.gdshader). Not
+## while any chunk is still building, where they could jump past its ground.
+## Unless `--lod-*` flags say otherwise, the chunks take start_lod meanwhile.
 ##
 ## Experimental. `--chunks` draws them beside the raymarcher, `--chunks-only`
 ## instead of it, `--chunks-start` starts rays at them (`--shell-cells K`,
@@ -21,7 +23,8 @@ extends Node
 ## `--sun-reach M`, `--sun-range M` for the maps' range). `--lod-cell M`,
 ## `--lod-chunk N`, `--lod-levels N` and `--lod-radius N` set ManifoldChunks'
 ## cell_size, chunk_cells, levels and radius. C toggles drawing them instead
-## of the raymarcher, H shadowing with them.
+## of the raymarcher, H shadowing with them, J starting rays at them; K cycles
+## shell_debug.
 
 enum Mode { DRAW_BESIDE, DRAW_ONLY, SHADOW, START }
 
@@ -38,6 +41,11 @@ const SHELL_LAYER := 1 << 19
 ## of most of what can shadow the view).
 @export var sun_range := 800.0
 @export var shell_cells := 1.0
+## cell_size, levels and radius while starting (measured in
+## docs/experiments/shell-start.md).
+@export var start_lod := [0.5, 8, 4]
+## terrain.gdshader's shell_debug: 0 off, 1 jump distance, 2 jump reason, 4 steps.
+@export var shell_debug := 0
 
 var _world: Node
 var _sun: DirectionalLight3D
@@ -49,6 +57,8 @@ var _was_shadowing := false
 var _shell_material := ShaderMaterial.new()
 var _shell_viewport: SubViewport
 var _shell_camera: Camera3D
+var _lod_from_args := false
+var _lod_before := []
 
 
 func _ready() -> void:
@@ -71,6 +81,7 @@ func _ready() -> void:
 		var at := args.find(flag[0])
 		if at >= 0 and at + 1 < args.size():
 			_chunks.set(flag[1], float(args[at + 1]) if flag[1] == "cell_size" else int(args[at + 1]))
+			_lod_from_args = true
 	for flag in [["--sun-steps", "sun_steps"], ["--sun-reach", "sun_reach"], ["--sun-range", "sun_range"],
 			["--shell-cells", "shell_cells"]]:
 		var at := args.find(flag[0])
@@ -114,7 +125,13 @@ func _process(_delta: float) -> void:
 			_sun.directional_shadow_max_distance = _sun_range_before
 			_sun_range_before = -1.0
 	var starting := enabled and mode == Mode.START
-	draw.set_shader_parameter("shell_start", starting)
+	_use_start_lod(starting)
+	var built: bool = _chunks.get_wanted_count() > 0 and _chunks.get_pending_count() == 0
+	draw.set_shader_parameter("shell_start", starting and built)
+	draw.set_shader_parameter("shell_debug", shell_debug if starting else 0)
+	if _shell_viewport:
+		var update := SubViewport.UPDATE_ALWAYS if starting else SubViewport.UPDATE_DISABLED
+		_shell_viewport.render_target_update_mode = update
 	if not enabled:
 		return
 	# Shells for starting, the surface otherwise.
@@ -142,6 +159,22 @@ func _process(_delta: float) -> void:
 		var value: Variant = draw.get_shader_parameter(u.name)
 		if value != null:
 			_material.set_shader_parameter(u.name, value)
+
+
+# Swaps in start_lod while starting, and back after.
+func _use_start_lod(starting: bool) -> void:
+	if _lod_from_args:
+		return
+	if starting and _lod_before.is_empty():
+		_lod_before = [_chunks.cell_size, _chunks.levels, _chunks.radius]
+		_chunks.cell_size = start_lod[0]
+		_chunks.levels = start_lod[1]
+		_chunks.radius = start_lod[2]
+	elif not starting and not _lod_before.is_empty():
+		_chunks.cell_size = _lod_before[0]
+		_chunks.levels = _lod_before[1]
+		_chunks.radius = _lod_before[2]
+		_lod_before = []
 
 
 # Draws the shells for the shell camera alone, keeps it where the main camera

@@ -20,7 +20,9 @@ extends CharacterBody3D
 ## P prints the camera's place and heading as `--camera x,y,z,dx,dy,dz` and
 ## copies it to the clipboard; start with it to fly from exactly that view.
 ## C swaps the raymarcher for meshes of the world (world_chunks.gd; `--chunks-only`);
-## H has them shadow the raymarched world instead (`--chunks-shadow`).
+## H has them shadow the raymarched world instead (`--chunks-shadow`); J has
+## rays jump through shells around the ground (`--chunks-start`), and K cycles
+## its debug views (jump distance, jump reason, steps).
 
 @export var world_path: NodePath
 @export var walk_speed := 6.0
@@ -151,6 +153,15 @@ func _unhandled_input(event: InputEvent) -> void:
 		_chunks.mode = _chunks.Mode.SHADOW
 		_chunks.enabled = on
 		print("chunk shadow maps ", "on" if on else "off")
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_J:
+		var on: bool = not (_chunks.enabled and _chunks.mode == _chunks.Mode.START)
+		_chunks.mode = _chunks.Mode.START
+		_chunks.enabled = on
+		print("shell start ", "on" if on else "off")
+	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_K:
+		var views := [0, 1, 2, 4]
+		_chunks.shell_debug = views[(views.find(_chunks.shell_debug) + 1) % views.size()]
+		print("shell debug view ", _chunks.shell_debug)
 	elif event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_P:
 		_print_camera()
 
