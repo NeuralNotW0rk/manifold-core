@@ -1,0 +1,28 @@
+[gd_resource type="ManifoldScatterLayer" format=3]
+
+[sub_resource type="StandardMaterial3D" id="Bark"]
+albedo_color = Color(0.16, 0.22, 0.14, 1)
+roughness = 0.95
+
+[sub_resource type="CylinderMesh" id="Cone"]
+material = SubResource("Bark")
+top_radius = 0.0
+bottom_radius = 1.2
+height = 5.0
+radial_segments = 8
+rings = 1
+
+[resource]
+mesh = SubResource("Cone")
+seed = 1
+density = 0.02
+cell_size = 8.0
+view_range = 160.0
+slope_max = 30.0
+clearance = 6.0
+cluster_size = 40.0
+cluster_cover = 0.55
+align = 0.0
+scale_min = 0.7
+scale_max = 1.4
+sink = -2.4

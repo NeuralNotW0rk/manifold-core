@@ -81,6 +81,10 @@ public:
     // the world does (fractal or carves), so they know to rebuild.
     mf_context* clone_context() const;
     uint64_t get_world_version() const { return world_version_; }
+    // For other nodes reading the world on the main thread, such as
+    // ManifoldScatter. The ground it describes changes only with the
+    // world version.
+    const mf_context* context() const { return context_; }
 
     void set_viewer_path(const godot::NodePath& path) { viewer_path_ = path; }
     godot::NodePath get_viewer_path() const { return viewer_path_; }

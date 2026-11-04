@@ -1,0 +1,26 @@
+[gd_resource type="ManifoldScatterLayer" format=3]
+
+[sub_resource type="StandardMaterial3D" id="Leaf"]
+albedo_color = Color(0.3, 0.33, 0.2, 1)
+roughness = 0.9
+
+[sub_resource type="SphereMesh" id="Bush"]
+material = SubResource("Leaf")
+radius = 0.6
+height = 0.8
+radial_segments = 10
+rings = 5
+
+[resource]
+mesh = SubResource("Bush")
+seed = 2
+density = 0.15
+cell_size = 4.0
+view_range = 64.0
+slope_max = 40.0
+cluster_size = 12.0
+cluster_cover = 0.45
+align = 0.6
+scale_min = 0.6
+scale_max = 1.3
+sink = 0.15

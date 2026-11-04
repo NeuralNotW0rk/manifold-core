@@ -1,0 +1,12 @@
+[gd_scene format=3]
+
+[ext_resource type="PackedScene" path="res://main.tscn" id="1_main"]
+[ext_resource type="ManifoldScatterLayer" path="res://scatter/trees.tres" id="2_trees"]
+[ext_resource type="ManifoldScatterLayer" path="res://scatter/shrubs.tres" id="3_shrubs"]
+[ext_resource type="ManifoldScatterLayer" path="res://scatter/boulders.tres" id="4_boulders"]
+
+[node name="Main" instance=ExtResource("1_main")]
+
+[node name="Scatter" type="ManifoldScatter" parent="."]
+world_path = NodePath("../ManifoldWorld")
+layers = Array[ManifoldScatterLayer]([ExtResource("2_trees"), ExtResource("3_shrubs"), ExtResource("4_boulders")])

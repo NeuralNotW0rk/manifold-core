@@ -1,6 +1,7 @@
 // GDExtension entry point: Godot calls manifold_godot_init (named in
 // project/manifold.gdextension) and we register our node types.
 #include "manifold_chunks.h"
+#include "manifold_scatter.h"
 #include "manifold_world.h"
 
 #include <gdextension_interface.h>
@@ -17,6 +18,8 @@ void initialize(godot::ModuleInitializationLevel level)
     GDREGISTER_CLASS(manifold_godot::ManifoldFractal);
     GDREGISTER_CLASS(manifold_godot::ManifoldWorld);
     GDREGISTER_CLASS(manifold_godot::ManifoldChunks);
+    GDREGISTER_CLASS(manifold_godot::ManifoldScatterLayer);
+    GDREGISTER_CLASS(manifold_godot::ManifoldScatter);
 }
 
 void uninitialize(godot::ModuleInitializationLevel)

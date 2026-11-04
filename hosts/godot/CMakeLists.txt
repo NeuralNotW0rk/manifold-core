@@ -13,6 +13,8 @@ add_library(manifold_godot SHARED
   src/manifold_chunks.h
   src/manifold_fractal.cpp
   src/manifold_fractal.h
+  src/manifold_scatter.cpp
+  src/manifold_scatter.h
   src/manifold_world.cpp
   src/manifold_world.h
   src/register_types.cpp
@@ -80,17 +82,27 @@ if(MANIFOLD_BUILD_TESTS AND MANIFOLD_GODOT_EXECUTABLE)
     COMMAND ${MANIFOLD_GODOT_EXECUTABLE} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR}
             --script res://tests/fractal_resources.gd
   )
+  # Instances scattered over the ground by ManifoldScatter.
+  add_test(NAME godot_scatter
+    COMMAND ${MANIFOLD_GODOT_EXECUTABLE} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR}
+            --script res://tests/scatter.gd
+  )
   set_tests_properties(godot_import godot_extension_loads godot_player_selftest godot_player_selftest_fractal
-    godot_player_selftest_interior godot_fractal_resources PROPERTIES
+    godot_player_selftest_interior godot_fractal_resources godot_scatter PROPERTIES
     FIXTURES_REQUIRED godot_project
   )
   set_tests_properties(godot_extension_loads godot_player_selftest godot_player_selftest_fractal
-    godot_player_selftest_interior godot_fractal_resources PROPERTIES
+    godot_player_selftest_interior godot_fractal_resources godot_scatter PROPERTIES
     DEPENDS godot_import)
   set_tests_properties(godot_fractal_resources PROPERTIES
     PASS_REGULAR_EXPRESSION "FRACTAL TEST PASS"
     FAIL_REGULAR_EXPRESSION "FRACTAL TEST FAIL|ERROR"
     TIMEOUT 60
+  )
+  set_tests_properties(godot_scatter PROPERTIES
+    PASS_REGULAR_EXPRESSION "SCATTER TEST PASS"
+    FAIL_REGULAR_EXPRESSION "SCATTER TEST FAIL|ERROR"
+    TIMEOUT 120
   )
   set_tests_properties(godot_extension_loads PROPERTIES
     PASS_REGULAR_EXPRESSION "Manifold API v[0-9]+ ready"
