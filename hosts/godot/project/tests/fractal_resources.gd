@@ -20,7 +20,7 @@ func _check(ok: bool, what: String) -> void:
 
 # Distance from 3 km up straight down to the surface; -1 on a miss.
 func _depth() -> float:
-	return _world.raycast(Vector3(0, 3000, 0), Vector3.DOWN, 6000.0)
+	return _world.raycast(Vector3(0, 5500, 0), Vector3.DOWN, 9000.0) # 500 m over the planet's radius
 
 
 func _initialize() -> void:
@@ -76,14 +76,14 @@ func _process(_delta: float) -> bool:
 		_world.fractal = ball
 		_check(_world.world == -2, "custom world")
 		var depth := _depth()
-		_check(is_equal_approx(depth, 2900.0), "sphere depth %.2f" % depth)
+		_check(is_equal_approx(depth, 5400.0), "sphere depth %.2f" % depth)
 		_sphere.set("radius", 2.0) # applied at the end of this frame
 	elif _frame == 2:
 		var after := _depth()
-		_check(is_equal_approx(after, 2800.0), "edit reached the world: depth %.2f" % after)
+		_check(is_equal_approx(after, 5300.0), "edit reached the world: depth %.2f" % after)
 		_sphere.set("radius", -1.0) # rejected with a warning
 	elif _frame == 3:
-		_check(is_equal_approx(_depth(), 2800.0), "rejected edit left the world alone")
+		_check(is_equal_approx(_depth(), 5300.0), "rejected edit left the world alone")
 		_sphere.set("radius", 2.0) # undo the rejected edit...
 		_world.fractal.combine = 1 # ...and add the 200 m sphere to the planet, which buries it
 	elif _frame == 4:
@@ -96,7 +96,7 @@ func _process(_delta: float) -> bool:
 		_world.fractal.region_fraction = 1.0
 	elif _frame == 5:
 		var depth := _depth()
-		_check(depth > 2798.0 and depth <= 2800.01, "regions reached the world: all fractal, depth %.2f" % depth)
+		_check(depth > 5298.0 and depth <= 5300.01, "regions reached the world: all fractal, depth %.2f" % depth)
 		_world.fractal.region_fraction = 0.0 # and all planet
 	elif _frame == 6:
 		var depth := _depth()
@@ -105,7 +105,7 @@ func _process(_delta: float) -> bool:
 		_check(_world.world == 0 and _world.fractal != null and _world.fractal.loop.size() > 0, "world picks a preset")
 		_world.world = -3
 		var box: ManifoldFractal = _world.fractal
-		_check(box != null and box.combine == 1 and is_equal_approx(box.tail[0].u.x * box.scale, 2500.0),
+		_check(box != null and box.combine == 1 and is_equal_approx(box.tail[0].u.x * box.scale, 5000.0),
 				"world -3 adds a Mandelbox as wide as the planet")
 		depth = _depth()
 		_check(depth > 0.0 and depth <= 500.01, "planet + Mandelbox keeps the planet: ground at depth %.1f" % depth)

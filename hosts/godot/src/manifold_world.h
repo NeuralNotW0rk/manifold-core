@@ -223,7 +223,7 @@ private:
     float last_install_ms_ = 0.0f;
 
     bool erosion_ = false;
-    int erosion_resolution_ = 512;
+    int erosion_resolution_ = 1024;
     float erosion_droplets_ = 1.0f;
     int erosion_seed_ = 1;
     float erosion_talus_ = 0.7f;

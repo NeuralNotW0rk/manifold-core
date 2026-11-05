@@ -164,7 +164,7 @@ void testBatchMatchesSingle(const mf_context* ctx)
 
 void testRaycast(const mf_context* ctx)
 {
-    const float outside[3] = {0.0f, 4000.0f, 0.0f};
+    const float outside[3] = {0.0f, 6500.0f, 0.0f};
     const float away[3] = {0.0f, 1.0f, 0.0f};
     const float toward[3] = {0.0f, -2.0f, 0.0f}; // not unit length on purpose
     const float zero[3] = {0.0f, 0.0f, 0.0f};
@@ -173,7 +173,7 @@ void testRaycast(const mf_context* ctx)
     EXPECT(t == -1.0f);
     EXPECT(mf_raycast(ctx, outside, toward, 100.0f, &t) == 0); // surface is beyond max_distance
     EXPECT(mf_raycast(ctx, outside, toward, 10000.0f, &t) == 1);
-    EXPECT(t > 4000.0f - 2500.0f - 90.0f - 1.0f && t < 4000.0f - 2500.0f + 1.0f);
+    EXPECT(t > 6500.0f - 5000.0f - 90.0f - 1.0f && t < 6500.0f - 5000.0f + 1.0f);
     EXPECT(mf_raycast(ctx, outside, zero, 10000.0f, &t) == 0);
 
     const float inside[3] = {0.0f, 100.0f, 0.0f};
@@ -507,7 +507,7 @@ void testClassifyBox(mf_context* ctx)
 
     // Useful: these must be decided, not left as "maybe".
     EXPECT(classify(ctx, center, 1000.0f) == MF_BOX_SOLID); // core, despite the carves
-    EXPECT(classify(ctx, center + Vec3{0.0f, 4000.0f, 0.0f}, 500.0f) == MF_BOX_EMPTY); // space
+    EXPECT(classify(ctx, center + Vec3{0.0f, planet.radius + 1500.0f, 0.0f}, 500.0f) == MF_BOX_EMPTY); // space
     EXPECT(classify(ctx, voidCenter, 10.0f) == MF_BOX_EMPTY); // inside the buried void
     EXPECT(classify(ctx, site, 2.0f) == MF_BOX_SURFACE);
 
@@ -1638,7 +1638,7 @@ int walkMismatches(const mf_context* ctx, Vec3 c, float half, int count, Rng& rn
     return mismatches;
 }
 
-void testRegions(mf_context* ctx)
+void testRegionsOn(mf_context* ctx)
 {
     mf_planet_params planet;
     mf_get_planet_params(ctx, &planet);
@@ -1822,6 +1822,19 @@ void testRegions(mf_context* ctx)
     mf_destroy(fractalOnly);
 }
 
+// The region checks' counts were tuned to 1000 m regions on a 2.5 km
+// planet, so they run on one whatever the default.
+void testRegions(mf_context* ctx)
+{
+    mf_planet_params planet;
+    mf_get_planet_params(ctx, &planet);
+    mf_planet_params small = planet;
+    small.radius = 2500.0f;
+    EXPECT(mf_set_planet_params(ctx, &small) == MF_OK);
+    testRegionsOn(ctx);
+    EXPECT(mf_set_planet_params(ctx, &planet) == MF_OK);
+}
+
 // For CTest: writes mf_fractal_source's output for the planet and every
 // preset to dir/<world>/fractal_generated.h, where <world> is "planet" or the
 // preset id.
@@ -1857,12 +1870,12 @@ void testParams(mf_context* ctx)
 {
     mf_planet_params p;
     EXPECT(mf_get_planet_params(ctx, &p) == MF_OK);
-    EXPECT(p.radius == 2500.0f);
-    const float before = mf_sde_eval(ctx, 0.0f, 2540.0f, 0.0f);
+    EXPECT(p.radius == 5000.0f);
+    const float before = mf_sde_eval(ctx, 0.0f, 5040.0f, 0.0f);
 
     p.seed += 1;
     EXPECT(mf_set_planet_params(ctx, &p) == MF_OK);
-    EXPECT(mf_sde_eval(ctx, 0.0f, 2540.0f, 0.0f) != before);
+    EXPECT(mf_sde_eval(ctx, 0.0f, 5040.0f, 0.0f) != before);
 
     mf_planet_params bad = p;
     bad.octaves = 0;
@@ -2080,7 +2093,7 @@ void testPlanetErosion()
 
     mf_planet_erosion_params ep;
     mf_default_planet_erosion_params(&ep);
-    EXPECT(ep.resolution == 512 && ep.droplets.droplets == 6u * 512u * 512u);
+    EXPECT(ep.resolution == 1024 && ep.droplets.droplets == 6u * 1024u * 1024u);
     ep.resolution = 64;
     ep.droplets.droplets = 6 * 64 * 64;
 

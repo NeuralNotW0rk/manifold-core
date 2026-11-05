@@ -515,11 +515,11 @@ typedef struct mf_planet_erosion_view {
     const float* offsets;  /* 6 * resolution^2 metres: face, then row, then column */
 } mf_planet_erosion_view;
 
-/* resolution 512, 4 passes, one droplet per texel, the default droplet and
- * thermal params otherwise. */
+/* resolution 1024 (about 7.7 m texels on the default planet), 4 passes, one
+ * droplet per texel, the default droplet and thermal params otherwise. */
 MF_API void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params);
 /* Replaces any erosion with a new bake. Single-threaded and deterministic;
- * the defaults take seconds on the default planet. */
+ * the defaults take about half a minute. */
 MF_API mf_result mf_erode_planet(mf_context* ctx, const mf_planet_erosion_params* params);
 MF_API void mf_clear_planet_erosion(mf_context* ctx);
 /* Installs offsets made elsewhere (a bake on a clone, a cache, a model),

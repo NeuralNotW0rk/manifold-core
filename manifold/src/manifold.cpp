@@ -1229,7 +1229,7 @@ uint32_t mf_api_version(void)
 void mf_default_planet_params(mf_planet_params* out_params)
 {
     if (out_params)
-        *out_params = {{0.0f, 0.0f, 0.0f}, 2500.0f, 90.0f, 0.004f, 6u, 1337u};
+        *out_params = {{0.0f, 0.0f, 0.0f}, 5000.0f, 90.0f, 0.004f, 6u, 1337u};
 }
 
 void mf_default_region_params(mf_region_params* out_params)
@@ -1684,10 +1684,10 @@ void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params)
 {
     if (!out_params)
         return;
-    out_params->resolution = 512;
+    out_params->resolution = 1024; // about 7.7 m texels on the default planet
     out_params->passes = 4;
     mf_default_erosion_params(&out_params->droplets);
-    out_params->droplets.droplets = 6u * 512u * 512u;
+    out_params->droplets.droplets = 6u * 1024u * 1024u;
     mf_default_thermal_params(&out_params->thermal);
 }
 
