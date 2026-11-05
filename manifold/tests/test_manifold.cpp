@@ -1881,6 +1881,127 @@ void testParams(mf_context* ctx)
     EXPECT(mf_set_planet_params(ctx, &p) == MF_OK);
 }
 
+// mf_planet_heights is the noise under the surface: radius plus height along
+// a direction lands where a ray straight down hits the bare planet.
+void testPlanetHeights(const mf_context* ctx)
+{
+    mf_planet_params planet;
+    mf_get_planet_params(ctx, &planet);
+    Rng rng;
+    for (int i = 0; i < 8; ++i) {
+        const Vec3 up = rng.direction();
+        Vec3 hit;
+        if (!surfacePoint(ctx, up, hit))
+            continue;
+        const Vec3 rel = hit + Vec3{-planet.center[0], -planet.center[1], -planet.center[2]};
+        const Vec3 scaled = up * 3.0f; // not unit: it's normalised for us
+        float h = -1.0f;
+        EXPECT(mf_planet_heights(ctx, &scaled.x, 1, &h) == MF_OK);
+        EXPECT(h >= 0.0f && h <= planet.amplitude);
+        EXPECT(std::fabs(std::sqrt(dot(rel, rel)) - (planet.radius + h)) < 0.5f);
+    }
+    const float zero[3] = {0.0f, 0.0f, 0.0f};
+    float h = 0.0f;
+    EXPECT(mf_planet_heights(ctx, zero, 1, &h) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_planet_heights(nullptr, zero, 1, &h) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_planet_heights(ctx, nullptr, 0, nullptr) == MF_OK);
+}
+
+// A V-shaped valley tilted toward y = 0, so water collects along x = n / 2
+// and drains off the low edge.
+std::vector<float> valleyTile(uint32_t n, float cell)
+{
+    std::vector<float> h(size_t(n) * n);
+    for (uint32_t y = 0; y < n; ++y)
+        for (uint32_t x = 0; x < n; ++x)
+            h[size_t(y) * n + x] = (std::fabs(float(x) - float(n / 2)) * 0.3f + float(y) * 0.05f) * cell;
+    return h;
+}
+
+void testErosion()
+{
+    mf_erosion_params p;
+    mf_default_erosion_params(&p);
+    const uint32_t n = 96;
+    const size_t cells = size_t(n) * n;
+    p.droplets = 20000;
+    const std::vector<float> before = valleyTile(n, p.cell_size);
+
+    std::vector<float> a = before, eroded(cells), deposited(cells), flow(cells);
+    const mf_erosion_maps maps{eroded.data(), deposited.data(), flow.data()};
+    EXPECT(mf_erode_droplets(&p, n, n, a.data(), &maps) == MF_OK);
+
+    // Same seed, same bits; another seed, another result.
+    std::vector<float> b = before;
+    EXPECT(mf_erode_droplets(&p, n, n, b.data(), nullptr) == MF_OK);
+    EXPECT(std::memcmp(a.data(), b.data(), cells * sizeof(float)) == 0);
+    b = before;
+    p.seed += 1;
+    EXPECT(mf_erode_droplets(&p, n, n, b.data(), nullptr) == MF_OK);
+    EXPECT(std::memcmp(a.data(), b.data(), cells * sizeof(float)) != 0);
+    p.seed -= 1;
+
+    // The maps account for every change, and the border never moves.
+    double change = 0.0, sumE = 0.0, sumD = 0.0, worst = 0.0;
+    bool finite = true, nonNegative = true, borderFixed = true;
+    for (uint32_t y = 0; y < n; ++y) {
+        for (uint32_t x = 0; x < n; ++x) {
+            const size_t i = size_t(y) * n + x;
+            const double d = double(a[i]) - double(before[i]);
+            change += d;
+            sumE += eroded[i];
+            sumD += deposited[i];
+            worst = std::max(worst, std::fabs(d - (double(deposited[i]) - double(eroded[i]))));
+            finite = finite && std::isfinite(a[i]);
+            nonNegative = nonNegative && eroded[i] >= 0.0f && deposited[i] >= 0.0f && flow[i] >= 0.0f;
+            if (x == 0 || y == 0 || x == n - 1 || y == n - 1)
+                borderFixed = borderFixed && a[i] == before[i];
+        }
+    }
+    EXPECT(finite);
+    EXPECT(nonNegative);
+    EXPECT(borderFixed);
+    EXPECT(worst < 1e-3);
+    EXPECT(std::fabs(change - (sumD - sumE)) < 1e-2 * (sumE + 1.0));
+    EXPECT(sumE > 0.0);
+    EXPECT(sumE >= sumD); // sediment only leaves
+
+    // Water gathers on the valley floor.
+    double floorFlow = 0.0, flankFlow = 0.0;
+    for (uint32_t y = 8; y < n - 8; ++y) {
+        for (uint32_t x = n / 2 - 1; x <= n / 2 + 1; ++x)
+            floorFlow += flow[size_t(y) * n + x];
+        flankFlow += flow[size_t(y) * n + n / 2 - 24] + flow[size_t(y) * n + n / 2 - 23]
+                   + flow[size_t(y) * n + n / 2 + 24];
+    }
+    // Flank columns carry what runs off the cells above them (about 4.8x
+    // less than the floor when this was written).
+    EXPECT(floorFlow > 3.0 * flankFlow);
+
+    // Rejects.
+    std::vector<float> c = before;
+    EXPECT(mf_erode_droplets(nullptr, n, n, c.data(), nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_erode_droplets(&p, n, n, nullptr, nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_erode_droplets(&p, 1, n, c.data(), nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    mf_erosion_params bad = p;
+    bad.inertia = 1.0f;
+    EXPECT(mf_erode_droplets(&bad, n, n, c.data(), nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    bad = p;
+    bad.cell_size = std::nanf("");
+    EXPECT(mf_erode_droplets(&bad, n, n, c.data(), nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    bad = p;
+    bad.max_steps = 0;
+    EXPECT(mf_erode_droplets(&bad, n, n, c.data(), nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    c[5] = std::nanf("");
+    EXPECT(mf_erode_droplets(&p, n, n, c.data(), nullptr) == MF_ERROR_INVALID_ARGUMENT);
+
+    // A dead-flat tile still runs (droplets wander) and stays finite.
+    std::vector<float> flat(cells, 10.0f);
+    p.droplets = 500;
+    EXPECT(mf_erode_droplets(&p, n, n, flat.data(), nullptr) == MF_OK);
+    EXPECT(std::all_of(flat.begin(), flat.end(), [](float v) { return std::isfinite(v); }));
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -1919,6 +2040,8 @@ int main(int argc, char** argv)
     testCombine(ctx);
     testRegions(ctx);
     testDetail(ctx);
+    testPlanetHeights(ctx);
+    testErosion();
     mf_destroy(ctx);
 
     if (failures == 0)

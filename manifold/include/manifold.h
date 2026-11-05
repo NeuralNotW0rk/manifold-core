@@ -421,6 +421,59 @@ MF_API const mf_carve* mf_carve_data(const mf_context* ctx);
  * mf_carve_add and mf_carve_clear; the pointers are valid until the next one. */
 MF_API mf_result mf_get_carve_grid(const mf_context* ctx, mf_carve_grid* out_grid);
 
+/* Terrain height above planet.radius, in metres, for count packed xyz
+ * directions from the planet centre (normalised for you; zero vectors are
+ * rejected). This is the planet's own noise: no carves, fractal or regions.
+ * Erosion tiles sample it for their input. */
+MF_API mf_result mf_planet_heights(const mf_context* ctx, const float* dirs_xyz, uint32_t count,
+                                   float* out_heights);
+
+/* Droplet hydraulic erosion (after Beyer 2015) over a square-celled
+ * heightfield. Each droplet starts at a random point, runs downhill with
+ * some inertia, picks up sediment while it can carry more than it has
+ * (capacity grows with slope, speed and water) and drops it otherwise, and
+ * evaporates. Droplets run one after another from one seed, so a run is
+ * deterministic: the same inputs give the same output bit for bit on a
+ * given build. All lengths are metres, so a tile keeps its look at another
+ * cell_size if the droplet count scales with the cell count. */
+typedef struct mf_erosion_params {
+    uint32_t droplets;   /* how many to run */
+    uint32_t seed;
+    uint32_t max_steps;  /* a droplet's lifetime, in steps of one cell */
+    float cell_size;     /* metres between samples; > 0 */
+    float inertia;       /* [0, 1): how much of its heading a droplet keeps each step */
+    float capacity;      /* metres of sediment carried per unit slope (m/m), speed and water */
+    float min_slope;     /* slope (m/m) capacity never falls below, so flats still erode a little */
+    float erode_rate;    /* [0, 1]: share of spare capacity taken up per step */
+    float deposit_rate;  /* [0, 1]: share of excess sediment dropped per step */
+    float evaporation;   /* [0, 1): share of water lost per step */
+    float gravity;       /* m/s^2 */
+    float radius;        /* metres; erosion is spread over cells within it */
+    float initial_water;
+    float initial_speed; /* m/s */
+} mf_erosion_params;
+
+/* Per-cell results, width * height floats each, row-major like heights.
+ * Any pointer may be null to skip that map. */
+typedef struct mf_erosion_maps {
+    float* eroded;    /* metres of rock removed */
+    float* deposited; /* metres of sediment laid down */
+    float* flow;      /* water that passed through the cell, summed over steps */
+} mf_erosion_maps;
+
+MF_API void mf_default_erosion_params(mf_erosion_params* out_params);
+
+/* Erodes heights (width * height metres, row-major, x fastest) in place.
+ * The outermost ring of cells never changes: it's the base level water
+ * drains to, and the cells next to it erode least naturally, so erode a
+ * padded tile and keep its middle. Maps are zeroed first. Sediment still
+ * carried when a droplet dies or
+ * leaves the tile is lost, so sum(heights) falls by sum(eroded) -
+ * sum(deposited). Fails with MF_ERROR_INVALID_ARGUMENT for a tile smaller
+ * than 2x2, non-finite heights or parameters out of range. */
+MF_API mf_result mf_erode_droplets(const mf_erosion_params* params, uint32_t width, uint32_t height,
+                                   float* heights, const mf_erosion_maps* out_maps);
+
 #ifdef __cplusplus
 }
 #endif

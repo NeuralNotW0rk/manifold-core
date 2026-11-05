@@ -1,0 +1,327 @@
+// manifold_erode: cuts a square tile from the planet's terrain, erodes it with
+// mf_erode_droplets and writes what it made, for looking at and for training
+// data. Each map is a float32 .npy (row-major, shape [size, size]):
+//   input.npy      height before, metres above planet radius
+//   height.npy     height after
+//   eroded.npy     metres of rock removed
+//   deposited.npy  metres of sediment laid down
+//   flow.npy       water through each cell, summed over droplet steps
+// preview.png shows hillshades before and after, log flow, and net change
+// (red removed, green laid down).
+//
+//   manifold_erode [--out DIR] [--size N] [--cell M] [--droplets K]
+//                  [--seed S] [--planet-seed S] [--dir X,Y,Z] [--steps N]
+//                  [--capacity C] [--erode R] [--deposit R] [--radius M]
+//                  [--inertia I] [--evaporation E] [--pad N]
+// The tile is eroded with --pad cells of terrain around it (default size / 8)
+// and then cropped, so its edges aren't the simulation's fixed border.
+// --droplets defaults to one per cell of the padded tile.
+#include "manifold.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct V3 {
+    float x, y, z;
+};
+V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+V3 operator*(V3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+float dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+V3 cross(V3 a, V3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+V3 normalize(V3 v) { return v * (1.0f / std::sqrt(dot(v, v))); }
+
+bool writeNpy(const std::filesystem::path& path, const std::vector<float>& data, uint32_t size)
+{
+    std::string header = "{'descr': '<f4', 'fortran_order': False, 'shape': (" + std::to_string(size) + ", "
+                       + std::to_string(size) + "), }";
+    // Magic (6) + version (2) + length (2) + header + '\n' pads to 64 bytes.
+    while ((10 + header.size() + 1) % 64 != 0)
+        header += ' ';
+    header += '\n';
+    std::ofstream f(path, std::ios::binary);
+    const char magic[8] = {'\x93', 'N', 'U', 'M', 'P', 'Y', 1, 0};
+    f.write(magic, 8);
+    const uint16_t len = uint16_t(header.size());
+    const char lenBytes[2] = {char(len & 0xff), char(len >> 8)};
+    f.write(lenBytes, 2);
+    f.write(header.data(), std::streamsize(header.size()));
+    f.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size() * sizeof(float)));
+    return bool(f);
+}
+
+// Uncompressed PNG (stored deflate blocks): no zlib needed.
+uint32_t crc32(const uint8_t* data, size_t n, uint32_t crc = 0)
+{
+    static uint32_t table[256];
+    static bool ready = false;
+    if (!ready) {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k)
+                c = c & 1 ? 0xedb88320u ^ (c >> 1) : c >> 1;
+            table[i] = c;
+        }
+        ready = true;
+    }
+    crc = ~crc;
+    for (size_t i = 0; i < n; ++i)
+        crc = table[(crc ^ data[i]) & 0xff] ^ (crc >> 8);
+    return ~crc;
+}
+
+void put32(std::vector<uint8_t>& out, uint32_t v)
+{
+    for (int s = 24; s >= 0; s -= 8)
+        out.push_back(uint8_t(v >> s));
+}
+
+void chunk(std::vector<uint8_t>& png, const char* type, const std::vector<uint8_t>& body)
+{
+    put32(png, uint32_t(body.size()));
+    const size_t start = png.size();
+    png.insert(png.end(), type, type + 4);
+    png.insert(png.end(), body.begin(), body.end());
+    put32(png, crc32(png.data() + start, png.size() - start));
+}
+
+bool writePng(const std::filesystem::path& path, const std::vector<uint8_t>& rgb, uint32_t w, uint32_t h)
+{
+    std::vector<uint8_t> raw;
+    raw.reserve(size_t(h) * (w * 3 + 1));
+    for (uint32_t y = 0; y < h; ++y) {
+        raw.push_back(0); // no filter
+        raw.insert(raw.end(), rgb.begin() + ptrdiff_t(size_t(y) * w * 3), rgb.begin() + ptrdiff_t(size_t(y + 1) * w * 3));
+    }
+    std::vector<uint8_t> z = {0x78, 0x01};
+    for (size_t off = 0; off < raw.size() || off == 0;) {
+        const size_t n = std::min<size_t>(65535, raw.size() - off);
+        const bool last = off + n == raw.size();
+        z.push_back(last ? 1 : 0);
+        z.push_back(uint8_t(n));
+        z.push_back(uint8_t(n >> 8));
+        z.push_back(uint8_t(~n));
+        z.push_back(uint8_t(~n >> 8));
+        z.insert(z.end(), raw.begin() + ptrdiff_t(off), raw.begin() + ptrdiff_t(off + n));
+        off += n;
+        if (last)
+            break;
+    }
+    uint32_t a = 1, b = 0;
+    for (uint8_t c : raw) {
+        a = (a + c) % 65521u;
+        b = (b + a) % 65521u;
+    }
+    put32(z, (b << 16) | a);
+
+    std::vector<uint8_t> png = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    std::vector<uint8_t> ihdr;
+    put32(ihdr, w);
+    put32(ihdr, h);
+    ihdr.insert(ihdr.end(), {8, 2, 0, 0, 0}); // 8-bit RGB
+    chunk(png, "IHDR", ihdr);
+    chunk(png, "IDAT", z);
+    chunk(png, "IEND", {});
+    std::ofstream f(path, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(png.data()), std::streamsize(png.size()));
+    return bool(f);
+}
+
+float hillshade(const std::vector<float>& hm, uint32_t n, uint32_t x, uint32_t y, float cell)
+{
+    const uint32_t x0 = x > 0 ? x - 1 : x, x1 = x + 1 < n ? x + 1 : x;
+    const uint32_t y0 = y > 0 ? y - 1 : y, y1 = y + 1 < n ? y + 1 : y;
+    const float dx = (hm[y * n + x1] - hm[y * n + x0]) / (float(x1 - x0) * cell);
+    const float dy = (hm[y1 * n + x] - hm[y0 * n + x]) / (float(y1 - y0) * cell);
+    const V3 normal = normalize({-dx, -dy, 1.0f});
+    const V3 light = normalize({-1.0f, -1.0f, 1.2f});
+    return std::clamp(0.15f + 0.85f * dot(normal, light), 0.0f, 1.0f);
+}
+
+bool parseDir(const char* s, V3& out)
+{
+    float* parts[3] = {&out.x, &out.y, &out.z};
+    for (int i = 0; i < 3; ++i) {
+        char* end = nullptr;
+        *parts[i] = std::strtof(s, &end);
+        if (end == s || (i < 2 && *end != ','))
+            return false;
+        s = end + 1;
+    }
+    return dot(out, out) > 0.0f;
+}
+
+} // namespace
+
+int main(int argc, char** argv)
+{
+    std::filesystem::path out = "erosion_out";
+    uint32_t size = 512;
+    uint32_t pad = UINT32_MAX;
+    uint32_t planetSeed = 0;
+    bool planetSeedSet = false;
+    bool dropletsSet = false;
+    V3 dir{0.3f, 0.8f, 0.5f};
+    mf_erosion_params ep;
+    mf_default_erosion_params(&ep);
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
+        auto f = [&] { return float(std::atof(v)); };
+        auto u = [&] { return uint32_t(std::strtoul(v, nullptr, 10)); };
+        if (!v) {
+            std::fprintf(stderr, "missing value for %s\n", a.c_str());
+            return 2;
+        }
+        if (a == "--out") out = v;
+        else if (a == "--size") size = u();
+        else if (a == "--cell") ep.cell_size = f();
+        else if (a == "--droplets") { ep.droplets = u(); dropletsSet = true; }
+        else if (a == "--seed") ep.seed = u();
+        else if (a == "--planet-seed") { planetSeed = u(); planetSeedSet = true; }
+        else if (a == "--dir") { if (!parseDir(v, dir)) { std::fprintf(stderr, "bad --dir\n"); return 2; } }
+        else if (a == "--steps") ep.max_steps = u();
+        else if (a == "--capacity") ep.capacity = f();
+        else if (a == "--erode") ep.erode_rate = f();
+        else if (a == "--deposit") ep.deposit_rate = f();
+        else if (a == "--radius") ep.radius = f();
+        else if (a == "--inertia") ep.inertia = f();
+        else if (a == "--evaporation") ep.evaporation = f();
+        else if (a == "--pad") pad = u();
+        else {
+            std::fprintf(stderr, "unknown option %s\n", a.c_str());
+            return 2;
+        }
+        ++i;
+    }
+    if (size < 2) {
+        std::fprintf(stderr, "--size must be at least 2\n");
+        return 2;
+    }
+    if (pad == UINT32_MAX)
+        pad = size / 8;
+    const uint32_t full = size + 2 * pad;
+    if (!dropletsSet)
+        ep.droplets = full * full;
+
+    mf_planet_params pp;
+    mf_default_planet_params(&pp);
+    if (planetSeedSet)
+        pp.seed = planetSeed;
+    mf_context* ctx = nullptr;
+    if (mf_create(&pp, &ctx) != MF_OK) {
+        std::fprintf(stderr, "mf_create failed\n");
+        return 1;
+    }
+
+    // A flat patch tangent to the sphere at dir; each sample looks up the
+    // terrain straight below it. Fine while the tile is small next to the planet.
+    const V3 c = normalize(dir);
+    const V3 helper = std::fabs(c.y) < 0.9f ? V3{0, 1, 0} : V3{1, 0, 0};
+    const V3 t1 = normalize(cross(helper, c));
+    const V3 t2 = cross(c, t1);
+    const size_t fullCells = size_t(full) * full;
+    std::vector<float> dirs(fullCells * 3);
+    for (uint32_t y = 0; y < full; ++y) {
+        for (uint32_t x = 0; x < full; ++x) {
+            const float ox = (float(x) - 0.5f * float(full - 1)) * ep.cell_size;
+            const float oy = (float(y) - 0.5f * float(full - 1)) * ep.cell_size;
+            const V3 p = c * pp.radius + t1 * ox + t2 * oy;
+            const size_t i = (size_t(y) * full + x) * 3;
+            dirs[i] = p.x;
+            dirs[i + 1] = p.y;
+            dirs[i + 2] = p.z;
+        }
+    }
+    std::vector<float> input(fullCells);
+    mf_planet_heights(ctx, dirs.data(), uint32_t(fullCells), input.data());
+    mf_destroy(ctx);
+
+    std::vector<float> heights = input, eroded(fullCells), deposited(fullCells), flow(fullCells);
+    const mf_erosion_maps maps{eroded.data(), deposited.data(), flow.data()};
+    const auto t0 = std::chrono::steady_clock::now();
+    const mf_result r = mf_erode_droplets(&ep, full, full, heights.data(), &maps);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (r != MF_OK) {
+        std::fprintf(stderr, "mf_erode_droplets failed (%d): check the parameters\n", int(r));
+        return 1;
+    }
+    for (std::vector<float>* m : {&input, &heights, &eroded, &deposited, &flow}) {
+        std::vector<float> crop(size_t(size) * size);
+        for (uint32_t y = 0; y < size; ++y)
+            std::copy_n(m->begin() + ptrdiff_t(size_t(y + pad) * full + pad), size,
+                        crop.begin() + ptrdiff_t(size_t(y) * size));
+        *m = std::move(crop);
+    }
+    const size_t cells = size_t(size) * size;
+
+    double sumE = 0, sumD = 0, maxE = 0, maxD = 0;
+    for (size_t i = 0; i < cells; ++i) {
+        sumE += eroded[i];
+        sumD += deposited[i];
+        maxE = std::max(maxE, double(eroded[i]));
+        maxD = std::max(maxD, double(deposited[i]));
+    }
+    const double area = double(cells);
+    std::printf("%u x %u cells of %.2f m (padded to %u), %u droplets: %.0f ms (%.2f us per droplet)\n", size,
+                size, ep.cell_size, full, ep.droplets, ms, ep.droplets ? ms * 1000.0 / ep.droplets : 0.0);
+    std::printf("in the crop: mean eroded %.3f m (max %.2f), mean deposited %.3f m (max %.2f), net lowering %.3f m\n", sumE / area,
+                maxE, sumD / area, maxD, (sumE - sumD) / area);
+
+    std::filesystem::create_directories(out);
+    bool ok = writeNpy(out / "input.npy", input, size) && writeNpy(out / "height.npy", heights, size)
+           && writeNpy(out / "eroded.npy", eroded, size) && writeNpy(out / "deposited.npy", deposited, size)
+           && writeNpy(out / "flow.npy", flow, size);
+
+    // Preview: four panels side by side.
+    const uint32_t pw = size * 4;
+    std::vector<uint8_t> rgb(size_t(pw) * size * 3);
+    float maxFlow = 0.0f;
+    for (float fl : flow)
+        maxFlow = std::max(maxFlow, fl);
+    const float logMax = std::log1p(maxFlow);
+    // Net change scaled to the 99th percentile so a few deep spots don't wash it out.
+    std::vector<float> net(cells);
+    for (size_t i = 0; i < cells; ++i)
+        net[i] = std::fabs(heights[i] - input[i]);
+    std::vector<float> sorted = net;
+    std::nth_element(sorted.begin(), sorted.begin() + ptrdiff_t(cells * 99 / 100), sorted.end());
+    const float netScale = std::max(sorted[cells * 99 / 100], 1e-6f);
+    auto put = [&](uint32_t px, uint32_t y, float r_, float g, float b) {
+        uint8_t* p = &rgb[(size_t(y) * pw + px) * 3];
+        p[0] = uint8_t(std::clamp(r_, 0.0f, 1.0f) * 255.0f);
+        p[1] = uint8_t(std::clamp(g, 0.0f, 1.0f) * 255.0f);
+        p[2] = uint8_t(std::clamp(b, 0.0f, 1.0f) * 255.0f);
+    };
+    for (uint32_t y = 0; y < size; ++y) {
+        for (uint32_t x = 0; x < size; ++x) {
+            const size_t i = size_t(y) * size + x;
+            const float s0 = hillshade(input, size, x, y, ep.cell_size);
+            const float s1 = hillshade(heights, size, x, y, ep.cell_size);
+            put(x, y, s0, s0, s0);
+            put(size + x, y, s1, s1, s1);
+            const float fl = logMax > 0.0f ? std::log1p(flow[i]) / logMax : 0.0f;
+            put(2 * size + x, y, fl * fl * 0.6f, fl * 0.8f, fl);
+            const float d = (heights[i] - input[i]) / netScale;
+            put(3 * size + x, y, std::max(-d, 0.0f), std::max(d, 0.0f), 0.0f);
+        }
+    }
+    ok = ok && writePng(out / "preview.png", rgb, pw, size);
+    if (!ok) {
+        std::fprintf(stderr, "failed writing to %s\n", out.string().c_str());
+        return 1;
+    }
+    std::printf("wrote %s\n", std::filesystem::absolute(out).string().c_str());
+    return 0;
+}

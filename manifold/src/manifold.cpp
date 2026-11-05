@@ -1675,4 +1675,18 @@ mf_result mf_fractal_preset(uint32_t preset_id, const float center[3], float rad
     return capacity < *out_count ? MF_ERROR_CAPACITY : MF_OK;
 }
 
+mf_result mf_planet_heights(const mf_context* ctx, const float* dirs_xyz, uint32_t count, float* out_heights)
+{
+    if (!ctx || (count > 0 && (!dirs_xyz || !out_heights)))
+        return MF_ERROR_INVALID_ARGUMENT;
+    for (uint32_t i = 0; i < count; ++i) {
+        const float3 d(dirs_xyz[i * 3], dirs_xyz[i * 3 + 1], dirs_xyz[i * 3 + 2]);
+        const float len = std::sqrt(manifold::sde::dot(d, d));
+        if (!(len > 0.0f) || !isFinite(len))
+            return MF_ERROR_INVALID_ARGUMENT;
+        out_heights[i] = manifold::sde::sdePlanetHeight(ctx->planet, d * (1.0f / len));
+    }
+    return MF_OK;
+}
+
 } // extern "C"

@@ -10,6 +10,7 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 
 option(MANIFOLD_SHARED "Build Manifold as a shared library (for Godot, .NET or UE hosts)" OFF)
 option(MANIFOLD_BUILD_TESTS "Build the Manifold tests" ON)
+option(MANIFOLD_BUILD_TOOLS "Build Manifold's command-line tools (manifold_erode)" ON)
 option(MANIFOLD_BUILD_NATIVE_HOST "Build the SDL3 + Vulkan native host" ON)
 option(MANIFOLD_BUILD_GODOT_HOST "Build the Godot GDExtension host (fetches godot-cpp; needs Python)" OFF)
 

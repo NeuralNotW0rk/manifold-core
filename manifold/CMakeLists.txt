@@ -27,6 +27,7 @@ add_library(manifold ${lib_type}
   shared/sde_fractal_interpreter.h
   shared/sde_world.h
   shared/sde_terrain.h
+  src/erosion.cpp
   src/manifold.cpp
   src/sde/sde_cpu.h
 )
@@ -53,4 +54,10 @@ if(MANIFOLD_BUILD_TESTS)
   target_link_libraries(manifold_tests PRIVATE manifold)
   manifold_enable_warnings(manifold_tests)
   add_test(NAME manifold_tests COMMAND manifold_tests)
+endif()
+
+if(MANIFOLD_BUILD_TOOLS)
+  add_executable(manifold_erode tools/erode_tile.cpp)
+  target_link_libraries(manifold_erode PRIVATE manifold)
+  manifold_enable_warnings(manifold_erode)
 endif()
