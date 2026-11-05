@@ -6,7 +6,9 @@ extends CharacterBody3D
 ## (for remote desktops that don't capture the mouse), WASD moves, Space jumps,
 ## left click digs where you look, right click fills. F toggles flying,
 ## through walls: WASD moves where you look, Space and Ctrl rise and sink,
-## and Shift goes five times faster.
+## and Shift goes five times faster. Flying covers your height above the
+## ground each second (never under fly_speed), so it's slow near the ground
+## and quick from orbit; the mouse wheel scales that while flying.
 ##
 ## Run with `-- --selftest` to check headless that the player lands on the
 ## mesh, falls into a hole carved beneath it, and that a mound filled in
@@ -34,7 +36,8 @@ extends CharacterBody3D
 @export var mouse_sensitivity := 0.003
 @export var key_look_speed := 1.5 # radians per second, arrow keys
 @export var carve_radius := 3.0
-@export var fly_speed := 20.0
+@export var fly_speed := 20.0 # m/s; the least flying goes, near the ground
+@export var fly_height_speed := 1.0 # heights above the ground per second
 
 @onready var world := get_node(world_path)
 @onready var camera: Camera3D = $Camera3D
@@ -46,6 +49,7 @@ var _saw_background_remesh := false
 var _mound_from := Vector3.ZERO
 var _mound_before := 0.0
 var _flying := false
+var _fly_boost := 1.0 # mouse wheel
 var _spawned := false
 var _chunks: Node # world_chunks.gd
 
@@ -172,6 +176,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton and event.pressed:
 		if not captured:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+		elif _flying and (event.button_index == MOUSE_BUTTON_WHEEL_UP or event.button_index == MOUSE_BUTTON_WHEEL_DOWN):
+			var notch := 1.25 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 0.8
+			_fly_boost = clampf(_fly_boost * notch, 0.05, 100.0)
+			print("fly speed x%.2f" % _fly_boost)
 		elif event.button_index == MOUSE_BUTTON_LEFT or event.button_index == MOUSE_BUTTON_RIGHT:
 			world.carve_ray(camera.global_position, -camera.global_basis.z, 200.0, carve_radius,
 				event.button_index == MOUSE_BUTTON_RIGHT)
@@ -238,8 +246,14 @@ func _fly(up: Vector3, delta: float) -> void:
 	var move := global_basis.x * (float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A)))
 	move += look * (float(Input.is_physical_key_pressed(KEY_W)) - float(Input.is_physical_key_pressed(KEY_S)))
 	move += up * (float(Input.is_physical_key_pressed(KEY_SPACE)) - float(Input.is_physical_key_pressed(KEY_CTRL)))
-	var speed := fly_speed * (5.0 if Input.is_physical_key_pressed(KEY_SHIFT) else 1.0)
-	global_position += move.normalized() * speed * delta if move.length_squared() > 0.0 else Vector3.ZERO
+	if move.length_squared() == 0.0:
+		return
+	# Height over the ground straight below; in a cave (ground above) it's
+	# negative and flying keeps to fly_speed.
+	var height: float = (global_position - world.surface_point(up)).dot(up)
+	var speed := maxf(fly_speed, height * fly_height_speed) * _fly_boost
+	speed *= 5.0 if Input.is_physical_key_pressed(KEY_SHIFT) else 1.0
+	global_position += move.normalized() * speed * delta
 
 
 # Turns the body so its y axis is `up`, keeping its heading.
