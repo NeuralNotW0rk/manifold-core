@@ -21,6 +21,11 @@ extends CharacterBody3D
 ## copies it to the clipboard; start with it to fly from exactly that view.
 ## C swaps the raymarcher for meshes of the world (world_chunks.gd; `--chunks-only`);
 ## H has them shadow the raymarched world instead (`--chunks-shadow`).
+##
+## `--erosion` bakes the planet's erosion at startup (ManifoldWorld.erosion;
+## `--erosion-resolution N` sets its texels per face, `--erosion-talus T`
+## its talus). `--screenshot PATH` saves a PNG of the view once any bake has
+## landed and the world has settled, then quits.
 
 @export var world_path: NodePath
 @export var walk_speed := 6.0
@@ -50,6 +55,18 @@ func _ready() -> void:
 	var world_arg := args.find("--world")
 	if world_arg >= 0 and world_arg + 1 < args.size():
 		world.world = int(args[world_arg + 1])
+	if "--erosion" in args:
+		var res_arg := args.find("--erosion-resolution")
+		if res_arg >= 0 and res_arg + 1 < args.size():
+			world.erosion_resolution = int(args[res_arg + 1])
+		var talus_arg := args.find("--erosion-talus")
+		if talus_arg >= 0 and talus_arg + 1 < args.size():
+			world.erosion_talus = float(args[talus_arg + 1])
+		world.erosion = true
+	world.erosion_baked.connect(_on_erosion_baked)
+	var shot_arg := args.find("--screenshot")
+	if shot_arg >= 0 and shot_arg + 1 < args.size():
+		_screenshot.call_deferred(args[shot_arg + 1])
 	var spacing_arg := args.find("--interior-spacing")
 	if spacing_arg >= 0 and spacing_arg + 1 < args.size():
 		world.interior_spacing = int(args[spacing_arg + 1])
@@ -83,6 +100,31 @@ func _ready() -> void:
 		var effects := camera.compositor.compositor_effects
 		effects.append(RaymarchMotion.new())
 		camera.compositor.compositor_effects = effects
+
+
+# A bake can raise the ground over the player: step back on top of it.
+func _on_erosion_baked() -> void:
+	if _flying:
+		return
+	var up: Vector3 = world.up_at(global_position)
+	var ground: Vector3 = world.surface_point(up)
+	if (global_position - ground).dot(up) < 1.0:
+		global_position = ground + up * 2.0
+		velocity = Vector3.ZERO
+
+
+func _screenshot(path: String) -> void:
+	# Let the bake start, finish and the shaders settle.
+	for i in 10:
+		await get_tree().process_frame
+	while world.is_eroding():
+		await get_tree().process_frame
+	for i in 60:
+		await get_tree().process_frame
+	var image := get_viewport().get_texture().get_image()
+	var err := image.save_png(path)
+	print("screenshot ", path, " " if err == OK else " failed: ", "" if err == OK else error_string(err))
+	get_tree().quit()
 
 
 func _spawn() -> void:

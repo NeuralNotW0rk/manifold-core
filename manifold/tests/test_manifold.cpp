@@ -2068,6 +2068,117 @@ void testThermal()
     EXPECT(mf_erode_thermal(&p, n, 1, c.data(), nullptr) == MF_ERROR_INVALID_ARGUMENT);
 }
 
+void testPlanetErosion()
+{
+    mf_context* ctx = nullptr;
+    EXPECT(mf_create(nullptr, &ctx) == MF_OK);
+    if (!ctx)
+        return;
+    mf_planet_erosion_view view;
+    EXPECT(mf_get_planet_erosion(ctx, &view) == MF_OK);
+    EXPECT(view.resolution == 0 && view.offsets == nullptr);
+
+    mf_planet_erosion_params ep;
+    mf_default_planet_erosion_params(&ep);
+    EXPECT(ep.resolution == 512 && ep.droplets.droplets == 6u * 512u * 512u);
+    ep.resolution = 64;
+    ep.droplets.droplets = 6 * 64 * 64;
+
+    // Directions to compare before and after.
+    Rng rng;
+    std::vector<float> dirs;
+    for (int i = 0; i < 256; ++i) {
+        const Vec3 d = rng.direction();
+        dirs.insert(dirs.end(), {d.x, d.y, d.z});
+    }
+    const uint32_t count = uint32_t(dirs.size() / 3);
+    std::vector<float> bare(count), eroded(count), cloned(count);
+    EXPECT(mf_planet_heights(ctx, dirs.data(), count, bare.data()) == MF_OK);
+
+    EXPECT(mf_erode_planet(ctx, &ep) == MF_OK);
+    EXPECT(mf_get_planet_erosion(ctx, &view) == MF_OK);
+    EXPECT(view.resolution == 64 && view.offsets != nullptr);
+    const size_t texels = size_t(6) * 64 * 64;
+    std::vector<float> first;
+    if (view.offsets)
+        first.assign(view.offsets, view.offsets + texels);
+    float largest = 0.0f;
+    bool finite = true;
+    for (float o : first) {
+        finite = finite && std::isfinite(o);
+        largest = std::max(largest, std::fabs(o));
+    }
+    EXPECT(finite);
+    EXPECT(largest > 0.1f);
+
+    // Heights move, stay in the shell, and the surface follows them.
+    mf_planet_params planet;
+    mf_get_planet_params(ctx, &planet);
+    EXPECT(mf_planet_heights(ctx, dirs.data(), count, eroded.data()) == MF_OK);
+    int changed = 0;
+    bool inShell = true;
+    for (uint32_t i = 0; i < count; ++i) {
+        changed += eroded[i] != bare[i];
+        inShell = inShell && eroded[i] >= 0.0f && eroded[i] <= planet.amplitude;
+    }
+    EXPECT(changed > int(count) / 2);
+    EXPECT(inShell);
+    for (int i = 0; i < 8; ++i) {
+        const Vec3 up{dirs[i * 3], dirs[i * 3 + 1], dirs[i * 3 + 2]};
+        Vec3 hit;
+        EXPECT(surfacePoint(ctx, up, hit));
+        const float r = std::sqrt(dot(hit, hit)); // planet centred on the origin
+        EXPECT(std::fabs(r - (planet.radius + eroded[size_t(i)])) < 0.5f);
+    }
+
+    // Deterministic.
+    EXPECT(mf_erode_planet(ctx, &ep) == MF_OK);
+    EXPECT(mf_get_planet_erosion(ctx, &view) == MF_OK);
+    EXPECT(view.offsets && std::memcmp(view.offsets, first.data(), texels * sizeof(float)) == 0);
+
+    // A clone keeps its own copy.
+    mf_context* copy = nullptr;
+    EXPECT(mf_clone(ctx, &copy) == MF_OK);
+    mf_clear_planet_erosion(ctx);
+    EXPECT(mf_get_planet_erosion(ctx, &view) == MF_OK && view.resolution == 0);
+    EXPECT(mf_planet_heights(ctx, dirs.data(), count, cloned.data()) == MF_OK);
+    EXPECT(cloned == bare);
+    if (copy) {
+        EXPECT(mf_planet_heights(copy, dirs.data(), count, cloned.data()) == MF_OK);
+        EXPECT(cloned == eroded);
+        // New planet params drop it.
+        EXPECT(mf_set_planet_params(copy, &planet) == MF_OK);
+        EXPECT(mf_get_planet_erosion(copy, &view) == MF_OK && view.resolution == 0);
+        mf_destroy(copy);
+    }
+
+    // Offsets set by hand land exactly where a bake's would.
+    EXPECT(mf_set_planet_erosion(ctx, 64, first.data()) == MF_OK);
+    EXPECT(mf_planet_heights(ctx, dirs.data(), count, cloned.data()) == MF_OK);
+    EXPECT(cloned == eroded);
+    std::vector<float> nan = first;
+    nan[7] = std::nanf("");
+    EXPECT(mf_set_planet_erosion(ctx, 64, nan.data()) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_set_planet_erosion(ctx, 1, first.data()) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_set_planet_erosion(ctx, 64, nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_planet_heights(ctx, dirs.data(), count, cloned.data()) == MF_OK);
+    EXPECT(cloned == eroded); // a rejected set keeps what was there
+
+    // Rejects.
+    mf_planet_erosion_params bad = ep;
+    bad.resolution = 1;
+    EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = ep;
+    bad.passes = 0;
+    EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = ep;
+    bad.thermal.rate = 2.0f;
+    EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_erode_planet(nullptr, &ep) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_get_planet_erosion(ctx, nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    mf_destroy(ctx);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -2109,6 +2220,7 @@ int main(int argc, char** argv)
     testPlanetHeights(ctx);
     testErosion();
     testThermal();
+    testPlanetErosion();
     mf_destroy(ctx);
 
     if (failures == 0)

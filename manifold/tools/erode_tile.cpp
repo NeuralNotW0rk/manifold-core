@@ -21,6 +21,11 @@
 // The tile is eroded with --pad cells of terrain around it (default size / 8)
 // and then cropped, so its edges aren't the simulation's fixed border.
 // --droplets defaults to one per cell of the padded tile.
+//
+// With --planet, it bakes the whole planet with mf_erode_planet instead,
+// --size texels per cube face edge (one droplet per texel unless
+// --droplets), and writes planet.png: the six faces unfolded, hillshaded
+// above and net change below, to check the seams.
 #include "manifold.h"
 
 #include <algorithm>
@@ -166,6 +171,99 @@ bool parseDir(const char* s, V3& out)
     return dot(out, out) > 0.0f;
 }
 
+// Unfolded so neighbouring faces touch:   [+Y]
+//                                    [-X][+Z][+X][-Z]
+//                                         [-Y]
+// with each face's t pointing up the image (see sdeCubeFace).
+int planetMode(const std::filesystem::path& out, uint32_t n, const mf_erosion_params& ep,
+               const mf_thermal_params& tp, uint32_t passes, uint32_t planetSeed, bool planetSeedSet)
+{
+    mf_planet_params pp;
+    mf_default_planet_params(&pp);
+    if (planetSeedSet)
+        pp.seed = planetSeed;
+    mf_context* ctx = nullptr;
+    if (mf_create(&pp, &ctx) != MF_OK)
+        return 1;
+    mf_planet_erosion_params params;
+    params.resolution = n;
+    params.passes = passes;
+    params.droplets = ep;
+    params.thermal = tp;
+    const auto t0 = std::chrono::steady_clock::now();
+    if (mf_erode_planet(ctx, &params) != MF_OK) {
+        std::fprintf(stderr, "mf_erode_planet failed: check the parameters\n");
+        mf_destroy(ctx);
+        return 1;
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    mf_planet_erosion_view view;
+    mf_get_planet_erosion(ctx, &view);
+    const size_t texels = size_t(6) * n * n;
+    double sumAbs = 0.0;
+    float lo = 0.0f, hi = 0.0f;
+    for (size_t i = 0; i < texels; ++i) {
+        sumAbs += std::fabs(view.offsets[i]);
+        lo = std::min(lo, view.offsets[i]);
+        hi = std::max(hi, view.offsets[i]);
+    }
+    std::printf("planet: 6 x %u^2 texels of about %.2f m, %u droplets, %u thermal iterations in %u passes: "
+                "%.0f ms\n",
+                n, pp.radius * 1.5707963f / float(n), ep.droplets, tp.iterations, passes, ms);
+    std::printf("offsets: mean |%.3f| m, from %.2f to %.2f m\n", sumAbs / double(texels), lo, hi);
+
+    // Total heights at texel centres, through the API like any host.
+    const V3 normals[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+    const V3 us[6] = {{0, 0, -1}, {0, 0, 1}, {1, 0, 0}, {1, 0, 0}, {1, 0, 0}, {-1, 0, 0}};
+    const V3 vs[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
+    std::vector<float> dirs(texels * 3);
+    for (int f = 0; f < 6; ++f)
+        for (uint32_t y = 0; y < n; ++y)
+            for (uint32_t x = 0; x < n; ++x) {
+                const float s = std::tan(((float(x) + 0.5f) * 2.0f / float(n) - 1.0f) * 0.785398163f);
+                const float t = std::tan(((float(y) + 0.5f) * 2.0f / float(n) - 1.0f) * 0.785398163f);
+                const V3 d = normals[f] + us[f] * s + vs[f] * t;
+                const size_t i = ((size_t(f) * n + y) * n + x) * 3;
+                dirs[i] = d.x;
+                dirs[i + 1] = d.y;
+                dirs[i + 2] = d.z;
+            }
+    std::vector<float> heights(texels);
+    mf_planet_heights(ctx, dirs.data(), uint32_t(texels), heights.data());
+
+    const uint32_t w = 4 * n, h = 6 * n;
+    std::vector<uint8_t> rgb(size_t(w) * h * 3, 24);
+    const int col[6] = {2, 0, 1, 1, 1, 3};
+    const int row[6] = {1, 1, 0, 2, 1, 1};
+    const float cell = pp.radius * 1.5707963f / float(n);
+    const float scale = std::max(std::max(-lo, hi) * 0.5f, 1e-3f);
+    for (int f = 0; f < 6; ++f) {
+        const std::vector<float> face(heights.begin() + ptrdiff_t(size_t(f) * n * n),
+                                      heights.begin() + ptrdiff_t(size_t(f + 1) * n * n));
+        for (uint32_t y = 0; y < n; ++y)
+            for (uint32_t x = 0; x < n; ++x) {
+                const uint32_t px = uint32_t(col[f]) * n + x;
+                const uint32_t py = uint32_t(row[f]) * n + (n - 1 - y);
+                const float sh = hillshade(face, n, x, y, cell);
+                uint8_t* a = &rgb[(size_t(py) * w + px) * 3];
+                a[0] = a[1] = a[2] = uint8_t(sh * 255.0f);
+                const float d = view.offsets[(size_t(f) * n + y) * n + x] / scale;
+                uint8_t* b = &rgb[(size_t(py + 3 * n) * w + px) * 3];
+                b[0] = uint8_t(std::clamp(-d, 0.0f, 1.0f) * 255.0f);
+                b[1] = uint8_t(std::clamp(d, 0.0f, 1.0f) * 255.0f);
+                b[2] = 0;
+            }
+    }
+    mf_destroy(ctx);
+    std::filesystem::create_directories(out);
+    if (!writePng(out / "planet.png", rgb, w, h)) {
+        std::fprintf(stderr, "failed writing to %s\n", out.string().c_str());
+        return 1;
+    }
+    std::printf("wrote %s\n", std::filesystem::absolute(out / "planet.png").string().c_str());
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -182,9 +280,14 @@ int main(int argc, char** argv)
     mf_thermal_params tp;
     mf_default_thermal_params(&tp);
     uint32_t passes = 4;
+    bool planet = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
+        if (a == "--planet") {
+            planet = true;
+            continue;
+        }
         const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
         auto f = [&] { return float(std::atof(v)); };
         auto u = [&] { return uint32_t(std::strtoul(v, nullptr, 10)); };
@@ -215,6 +318,11 @@ int main(int argc, char** argv)
             return 2;
         }
         ++i;
+    }
+    if (planet) {
+        if (!dropletsSet)
+            ep.droplets = 6u * size * size;
+        return planetMode(out, size, ep, tp, passes, planetSeed, planetSeedSet);
     }
     if (size < 2) {
         std::fprintf(stderr, "--size must be at least 2\n");

@@ -423,7 +423,8 @@ MF_API mf_result mf_get_carve_grid(const mf_context* ctx, mf_carve_grid* out_gri
 
 /* Terrain height above planet.radius, in metres, for count packed xyz
  * directions from the planet centre (normalised for you; zero vectors are
- * rejected). This is the planet's own noise: no carves, fractal or regions.
+ * rejected). This is the planet's own terrain, with any baked erosion, but no
+ * carves, fractal or regions.
  * Erosion tiles sample it for their input. */
 MF_API mf_result mf_planet_heights(const mf_context* ctx, const float* dirs_xyz, uint32_t count,
                                    float* out_heights);
@@ -495,6 +496,40 @@ MF_API void mf_default_thermal_params(mf_thermal_params* out_params);
  * smaller than 2x2, non-finite heights or parameters out of range. */
 MF_API mf_result mf_erode_thermal(const mf_thermal_params* params, uint32_t width, uint32_t height,
                                   float* heights, float* out_moved);
+
+/* Baked planet erosion. The planet's noise is sampled on a cube-sphere (see
+ * sdeCubeFace in manifold/shared/sde_terrain.h for the faces), eroded by
+ * droplets and slumping that cross face edges, and the change kept as
+ * metres added to the height, bilinear between texels. Every query (eval,
+ * raycast, meshing, mf_planet_heights) and the shared GPU code then see the
+ * eroded planet. It's static: mf_set_planet_params drops it. */
+typedef struct mf_planet_erosion_params {
+    uint32_t resolution;        /* texels along each face edge; 2..4096 */
+    uint32_t passes;            /* rounds of droplets then slumping; >= 1 */
+    mf_erosion_params droplets; /* droplets counts the whole planet; cell_size is ignored */
+    mf_thermal_params thermal;  /* iterations count all passes; cell_size is ignored */
+} mf_planet_erosion_params;
+
+typedef struct mf_planet_erosion_view {
+    uint32_t resolution;   /* 0 when there's none */
+    const float* offsets;  /* 6 * resolution^2 metres: face, then row, then column */
+} mf_planet_erosion_view;
+
+/* resolution 512, 4 passes, one droplet per texel, the default droplet and
+ * thermal params otherwise. */
+MF_API void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params);
+/* Replaces any erosion with a new bake. Single-threaded and deterministic;
+ * the defaults take seconds on the default planet. */
+MF_API mf_result mf_erode_planet(mf_context* ctx, const mf_planet_erosion_params* params);
+MF_API void mf_clear_planet_erosion(mf_context* ctx);
+/* Installs offsets made elsewhere (a bake on a clone, a cache, a model),
+ * laid out as mf_planet_erosion_view's; Manifold copies them. Fails with
+ * MF_ERROR_INVALID_ARGUMENT unless resolution is 2..4096 and every offset
+ * is finite. */
+MF_API mf_result mf_set_planet_erosion(mf_context* ctx, uint32_t resolution, const float* offsets);
+/* The offsets stay valid until the next mf_erode_planet,
+ * mf_clear_planet_erosion or mf_set_planet_params. */
+MF_API mf_result mf_get_planet_erosion(const mf_context* ctx, mf_planet_erosion_view* out_view);
 
 #ifdef __cplusplus
 }

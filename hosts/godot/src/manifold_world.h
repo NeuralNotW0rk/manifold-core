@@ -12,6 +12,7 @@
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/static_body3d.hpp>
+#include <godot_cpp/classes/texture2d_array.hpp>
 
 #include <memory>
 
@@ -36,6 +37,12 @@ namespace manifold_godot {
 // fractal, the copy's shader is recompiled with its steps baked in
 // (mf_fractal_source), and editing the resource's folds in the inspector
 // rebuilds the shader (and, in a running game, the mesh) live.
+//
+// With `erosion` on, the planet is eroded (mf_erode_planet) on a worker
+// against a clone, in the editor too; the result replaces the world's
+// erosion when it's done, and the shader reads it from a texture array.
+// Changing an erosion setting bakes again, and each bake that lands emits
+// erosion_baked. Bakes aren't saved.
 class ManifoldWorld : public godot::Node3D {
     GDCLASS(ManifoldWorld, godot::Node3D)
 
@@ -122,6 +129,22 @@ public:
     void set_raymarch_material(const godot::Ref<godot::ShaderMaterial>& material);
     godot::Ref<godot::ShaderMaterial> get_raymarch_material() const { return raymarch_material_; }
 
+    void set_erosion(bool enabled);
+    bool get_erosion() const { return erosion_; }
+    // Texels along each cube face edge.
+    void set_erosion_resolution(int texels);
+    int get_erosion_resolution() const { return erosion_resolution_; }
+    // Droplets per texel over the whole bake.
+    void set_erosion_droplets(float per_texel);
+    float get_erosion_droplets() const { return erosion_droplets_; }
+    void set_erosion_seed(int seed);
+    int get_erosion_seed() const { return erosion_seed_; }
+    // mf_thermal_params.talus: the steepest slope that holds, m/m.
+    void set_erosion_talus(float talus);
+    float get_erosion_talus() const { return erosion_talus_; }
+    bool is_eroding() const { return erosion_task_ >= 0; }
+    float get_last_erosion_ms() const { return last_erosion_ms_; }
+
 protected:
     static void _bind_methods();
 
@@ -145,6 +168,20 @@ private:
     void install_job(const MeshJob& job);
     void run_pending_job(); // WorkerThreadPool entry point
     void collect_finished_job(bool wait);
+
+    // One erosion bake on a clone, run on a worker.
+    struct ErosionJob {
+        mf_context* context = nullptr;
+        mf_planet_erosion_params params{};
+        bool ok = false;
+        float ms = 0.0f;
+        ~ErosionJob() { mf_destroy(context); }
+    };
+    void schedule_erosion();
+    void run_erosion_job(); // WorkerThreadPool entry point
+    void finish_erosion();  // deferred to the main thread when the job ends
+    void collect_erosion(bool wait);
+    void upload_erosion();
 
     void apply_fractal(bool clear_carves);
     void on_fractal_changed(); // coalesces edits into one apply per frame
@@ -184,6 +221,17 @@ private:
     int64_t task_id_ = -1;
     float last_mesh_ms_ = 0.0f;
     float last_install_ms_ = 0.0f;
+
+    bool erosion_ = false;
+    int erosion_resolution_ = 512;
+    float erosion_droplets_ = 1.0f;
+    int erosion_seed_ = 1;
+    float erosion_talus_ = 0.7f;
+    bool erosion_pending_ = false; // settings changed while a bake ran
+    std::unique_ptr<ErosionJob> erosion_job_;
+    int64_t erosion_task_ = -1;
+    float last_erosion_ms_ = 0.0f;
+    godot::Ref<godot::Texture2DArray> erosion_texture_;
 };
 
 } // namespace manifold_godot

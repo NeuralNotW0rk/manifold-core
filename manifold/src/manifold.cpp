@@ -2,6 +2,7 @@
 // exceptions: every entry point reports failure through mf_result instead.
 #include "manifold.h"
 
+#include "erosion.h"
 #include "sde/sde_cpu.h"
 
 #include <algorithm>
@@ -74,7 +75,8 @@ struct Fractal {
 } // namespace
 
 struct mf_context {
-    manifold::sde::SdePlanet planet;
+    manifold::sde::SdePlanet planet; // points into erosion
+    std::vector<float> erosion;      // mf_erode_planet's offsets; empty for none
     std::vector<mf_carve> carves;
     CarveGrid grid;
     Fractal fractal;
@@ -1266,6 +1268,8 @@ mf_result mf_clone(const mf_context* ctx, mf_context** out_ctx)
         return MF_ERROR_INVALID_ARGUMENT;
     try {
         *out_ctx = new mf_context(*ctx);
+        // The copy's planet still points at ctx's erosion.
+        (*out_ctx)->planet.erosion = (*out_ctx)->erosion.empty() ? nullptr : (*out_ctx)->erosion.data();
     } catch (const std::bad_alloc&) {
         return MF_ERROR_OUT_OF_MEMORY;
     }
@@ -1290,6 +1294,7 @@ mf_result mf_set_planet_params(mf_context* ctx, const mf_planet_params* params)
     if (!ctx || !params || !isValid(*params))
         return MF_ERROR_INVALID_ARGUMENT;
     ctx->planet = toSde(*params);
+    ctx->erosion = {};
     return MF_OK;
 }
 
@@ -1673,6 +1678,67 @@ mf_result mf_fractal_preset(uint32_t preset_id, const float center[3], float rad
     for (uint32_t i = 0; i < std::min(capacity, *out_count); ++i)
         out_steps[i] = i < loop ? p.loop[i] : p.shape;
     return capacity < *out_count ? MF_ERROR_CAPACITY : MF_OK;
+}
+
+void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params)
+{
+    if (!out_params)
+        return;
+    out_params->resolution = 512;
+    out_params->passes = 4;
+    mf_default_erosion_params(&out_params->droplets);
+    out_params->droplets.droplets = 6u * 512u * 512u;
+    mf_default_thermal_params(&out_params->thermal);
+}
+
+mf_result mf_erode_planet(mf_context* ctx, const mf_planet_erosion_params* params)
+{
+    if (!ctx || !params || !manifold::isValid(*params))
+        return MF_ERROR_INVALID_ARGUMENT;
+    try {
+        ctx->erosion = manifold::bakePlanetErosion(ctx->planet, *params);
+    } catch (const std::bad_alloc&) {
+        return MF_ERROR_OUT_OF_MEMORY;
+    }
+    ctx->planet.erosion = ctx->erosion.data();
+    ctx->planet.erosionSize = params->resolution;
+    return MF_OK;
+}
+
+void mf_clear_planet_erosion(mf_context* ctx)
+{
+    if (!ctx)
+        return;
+    ctx->erosion = {};
+    ctx->planet.erosion = nullptr;
+    ctx->planet.erosionSize = 0u;
+}
+
+mf_result mf_set_planet_erosion(mf_context* ctx, uint32_t resolution, const float* offsets)
+{
+    if (!ctx || !offsets || resolution < 2 || resolution > 4096)
+        return MF_ERROR_INVALID_ARGUMENT;
+    const size_t count = size_t(6) * resolution * resolution;
+    for (size_t i = 0; i < count; ++i)
+        if (!isFinite(offsets[i]))
+            return MF_ERROR_INVALID_ARGUMENT;
+    try {
+        ctx->erosion.assign(offsets, offsets + count);
+    } catch (const std::bad_alloc&) {
+        return MF_ERROR_OUT_OF_MEMORY;
+    }
+    ctx->planet.erosion = ctx->erosion.data();
+    ctx->planet.erosionSize = resolution;
+    return MF_OK;
+}
+
+mf_result mf_get_planet_erosion(const mf_context* ctx, mf_planet_erosion_view* out_view)
+{
+    if (!ctx || !out_view)
+        return MF_ERROR_INVALID_ARGUMENT;
+    out_view->resolution = ctx->planet.erosionSize;
+    out_view->offsets = ctx->planet.erosion;
+    return MF_OK;
 }
 
 mf_result mf_planet_heights(const mf_context* ctx, const float* dirs_xyz, uint32_t count, float* out_heights)

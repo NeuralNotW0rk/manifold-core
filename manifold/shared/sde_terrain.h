@@ -34,6 +34,9 @@ struct SdePlanet
     float frequency; // features per metre in the first octave
     uint octaves;
     uint seed;
+#ifdef SDE_PLANET_EROSION_FIELDS
+    SDE_PLANET_EROSION_FIELDS
+#endif
 };
 
 // Integer hash so CPU and GPU agree bit for bit (sin-based hashes don't).
@@ -79,6 +82,77 @@ SDE_FN float sdeValueNoise(float3 p, uint seed)
     return lerp(lerp(x00, x10, uy), lerp(x01, x11, uy), uz);
 }
 
+// Cube-sphere addressing, shared with mf_erode_planet (manifold.h). A unit
+// direction lies on the face of its largest component, at tangent-plane
+// coordinates (s, t) in [-1, 1]:
+//   face 0 +X: s = -z/x, t = y/x      face 1 -X: s = z/|x|,  t = y/|x|
+//   face 2 +Y: s = x/y,  t = -z/y     face 3 -Y: s = x/|y|,  t = z/|y|
+//   face 4 +Z: s = x/z,  t = y/z      face 5 -Z: s = -x/|z|, t = y/|z|
+// Texels are equal-angle: texel i of n spans atan(s) in
+// [(2i/n - 1), (2(i+1)/n - 1)] * pi/4, so sizes vary by under 1.5x.
+// Returns (face, s, t) with face as a float.
+SDE_FN float3 sdeCubeFace(float3 dir)
+{
+    float ax = abs(dir.x);
+    float ay = abs(dir.y);
+    float az = abs(dir.z);
+    if (ax >= ay && ax >= az)
+    {
+        if (dir.x > 0.0f)
+            return float3(0.0f, -dir.z / ax, dir.y / ax);
+        return float3(1.0f, dir.z / ax, dir.y / ax);
+    }
+    if (ay >= az)
+    {
+        if (dir.y > 0.0f)
+            return float3(2.0f, dir.x / ay, -dir.z / ay);
+        return float3(3.0f, dir.x / ay, dir.z / ay);
+    }
+    if (dir.z > 0.0f)
+        return float3(4.0f, dir.x / az, dir.y / az);
+    return float3(5.0f, -dir.x / az, dir.y / az);
+}
+
+// Continuous texel coordinate of tangent coordinate s on a face n texels
+// wide: texel i's centre is at i.
+SDE_FN float sdeCubeTexel(float s, uint n)
+{
+    return (atan(s) * 1.27323954f + 1.0f) * 0.5f * float(n) - 0.5f;
+}
+
+// Optional baked planet erosion (mf_erode_planet): metres added to the
+// noise's height, bilinear between texel centres and held flat over the half
+// texel at each face's edge. Hosts that want it define, before including
+// this file:
+//   SDE_PLANET_EROSION                        turns it on
+//   SDE_PLANET_EROSION_FIELDS                 optional extra SdePlanet members
+//   SDE_PLANET_EROSION_SIZE(planet)           texels per face edge as uint, 0 for none
+//   SDE_PLANET_EROSION_LOAD(planet, f, x, y)  offset at face f (uint), texel x, y (int)
+// with the data mf_get_planet_erosion gives.
+#ifdef SDE_PLANET_EROSION
+SDE_FN float sdePlanetErosion(SdePlanet planet, float3 dir)
+{
+    uint n = SDE_PLANET_EROSION_SIZE(planet);
+    if (n == 0u)
+        return 0.0f;
+    float3 c = sdeCubeFace(dir);
+    uint face = uint(c.x);
+    float last = float(n - 1u);
+    float x = clamp(sdeCubeTexel(c.y, n), 0.0f, last);
+    float y = clamp(sdeCubeTexel(c.z, n), 0.0f, last);
+    float fx = min(floor(x), last - 1.0f);
+    float fy = min(floor(y), last - 1.0f);
+    int ix = int(fx);
+    int iy = int(fy);
+    float u = x - fx;
+    float v = y - fy;
+    float a = lerp(SDE_PLANET_EROSION_LOAD(planet, face, ix, iy), SDE_PLANET_EROSION_LOAD(planet, face, ix + 1, iy), u);
+    float b = lerp(SDE_PLANET_EROSION_LOAD(planet, face, ix, iy + 1),
+                   SDE_PLANET_EROSION_LOAD(planet, face, ix + 1, iy + 1), u);
+    return lerp(a, b, v);
+}
+#endif
+
 // Terrain height above planet.radius for a unit direction from the center,
 // in [0, amplitude]. Noise is sampled on the base sphere, so frequency is per
 // metre of ground rather than per radian.
@@ -98,7 +172,12 @@ SDE_FN float sdePlanetHeight(SdePlanet planet, float3 dir)
     }
     float n = sum / max(norm, 0.000001f);
     // Squaring flattens valleys and sharpens peaks.
-    return planet.amplitude * n * n;
+    float h = planet.amplitude * n * n;
+#ifdef SDE_PLANET_EROSION
+    // Clamped so the terrain stays in the shell sdePlanet's bounds assume.
+    h = clamp(h + sdePlanetErosion(planet, dir), 0.0f, planet.amplitude);
+#endif
+    return h;
 }
 
 SDE_FN float sdePlanet(SdePlanet planet, float3 p)

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 
 namespace manifold::sde {
@@ -39,6 +40,19 @@ inline float log(float x) { return std::log(x); }
 
 inline float dot(float3 a, float3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 inline float length(float3 v) { return std::sqrt(dot(v, v)); }
+
+inline float atan(float x) { return std::atan(x); }
+inline float clamp(float x, float lo, float hi) { return std::min(std::max(x, lo), hi); }
+
+// On the CPU the baked erosion (sde_terrain.h) is a plain array of 6 faces,
+// owned by the context; SdePlanet only points at it.
+#define SDE_PLANET_EROSION
+#define SDE_PLANET_EROSION_FIELDS \
+    const float* erosion = nullptr; \
+    uint erosionSize = 0u;
+#define SDE_PLANET_EROSION_SIZE(planet) ((planet).erosionSize)
+#define SDE_PLANET_EROSION_LOAD(planet, f, x, y) \
+    ((planet).erosion[(size_t(f) * (planet).erosionSize + size_t(y)) * (planet).erosionSize + size_t(x)])
 
 #define SDE_FN inline
 #include "sde_terrain.h"

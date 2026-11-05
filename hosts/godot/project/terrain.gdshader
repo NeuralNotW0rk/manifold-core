@@ -26,6 +26,14 @@ render_mode cull_disabled, depth_draw_always;
 #define SDE_CONST const
 #define float3 vec3
 #define lerp mix
+
+// Baked planet erosion (mf_erode_planet): a layer of offsets per cube face.
+// ManifoldWorld sets these; size 0 means none.
+uniform highp sampler2DArray planet_erosion : filter_nearest, repeat_disable;
+uniform int planet_erosion_size = 0;
+#define SDE_PLANET_EROSION
+#define SDE_PLANET_EROSION_SIZE(planet) uint(planet_erosion_size)
+#define SDE_PLANET_EROSION_LOAD(planet, f, x, y) texelFetch(planet_erosion, ivec3(x, y, int(f)), 0).r
 #include "res://shared/sde_terrain.gdshaderinc"
 
 uniform vec3 planet_center;

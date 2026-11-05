@@ -87,13 +87,23 @@ if(MANIFOLD_BUILD_TESTS AND MANIFOLD_GODOT_EXECUTABLE)
     COMMAND ${MANIFOLD_GODOT_EXECUTABLE} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR}
             --script res://tests/scatter.gd
   )
+  # Baked planet erosion, on a worker.
+  add_test(NAME godot_erosion
+    COMMAND ${MANIFOLD_GODOT_EXECUTABLE} --headless --path ${MANIFOLD_GODOT_PROJECT_DIR}
+            --script res://tests/erosion.gd
+  )
   set_tests_properties(godot_import godot_extension_loads godot_player_selftest godot_player_selftest_fractal
-    godot_player_selftest_interior godot_fractal_resources godot_scatter PROPERTIES
+    godot_player_selftest_interior godot_fractal_resources godot_scatter godot_erosion PROPERTIES
     FIXTURES_REQUIRED godot_project
   )
   set_tests_properties(godot_extension_loads godot_player_selftest godot_player_selftest_fractal
-    godot_player_selftest_interior godot_fractal_resources godot_scatter PROPERTIES
+    godot_player_selftest_interior godot_fractal_resources godot_scatter godot_erosion PROPERTIES
     DEPENDS godot_import)
+  set_tests_properties(godot_erosion PROPERTIES
+    PASS_REGULAR_EXPRESSION "EROSION TEST PASS"
+    FAIL_REGULAR_EXPRESSION "EROSION TEST FAIL|ERROR"
+    TIMEOUT 120
+  )
   set_tests_properties(godot_fractal_resources PROPERTIES
     PASS_REGULAR_EXPRESSION "FRACTAL TEST PASS"
     FAIL_REGULAR_EXPRESSION "FRACTAL TEST FAIL|ERROR"

@@ -28,6 +28,7 @@ add_library(manifold ${lib_type}
   shared/sde_world.h
   shared/sde_terrain.h
   src/erosion.cpp
+  src/erosion.h
   src/manifold.cpp
   src/sde/sde_cpu.h
 )

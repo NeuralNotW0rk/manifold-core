@@ -74,6 +74,7 @@ ManifoldWorld::ManifoldWorld()
 ManifoldWorld::~ManifoldWorld()
 {
     collect_finished_job(true); // a worker may still be meshing a clone
+    collect_erosion(true);
     mf_destroy(context_);
 }
 
@@ -98,6 +99,8 @@ void ManifoldWorld::_ready()
     if (fractal_.is_valid())
         specialise_raymarch_shader();
     update_raymarch_material();
+    if (erosion_)
+        schedule_erosion();
     if (godot::Engine::get_singleton()->is_editor_hint())
         return;
 
@@ -165,6 +168,11 @@ void ManifoldWorld::update_raymarch_material()
     m.set_shader_parameter("carve_cell_mask", static_cast<int64_t>(grid.cell_count - 1));
     m.set_shader_parameter("carve_global_count", static_cast<int64_t>(grid.global_count));
     m.set_shader_parameter("carve_listed_count", static_cast<int64_t>(grid.carve_count - grid.global_count));
+
+    // Built once per bake (upload_erosion); carves don't touch it.
+    m.set_shader_parameter("planet_erosion", erosion_texture_);
+    m.set_shader_parameter("planet_erosion_size",
+                           erosion_texture_.is_valid() ? static_cast<int64_t>(erosion_texture_->get_width()) : 0);
 
     mf_fractal_view fractal{};
     mf_get_fractal(context_, &fractal);
@@ -617,6 +625,160 @@ void ManifoldWorld::set_raymarch_material(const godot::Ref<godot::ShaderMaterial
     }
 }
 
+void ManifoldWorld::schedule_erosion()
+{
+    if (!context_ || !is_node_ready())
+        return; // _ready bakes
+    if (erosion_task_ >= 0) {
+        erosion_pending_ = true; // finish_erosion starts the next
+        return;
+    }
+    if (!erosion_) {
+        mf_planet_erosion_view view{};
+        mf_get_planet_erosion(context_, &view);
+        if (view.resolution == 0)
+            return;
+        mf_clear_planet_erosion(context_);
+        upload_erosion();
+        ++world_version_;
+        dirty_ = true;
+        has_mesh_ = false;
+        update_raymarch_material();
+        return;
+    }
+    auto job = std::make_unique<ErosionJob>();
+    if (mf_clone(context_, &job->context) != MF_OK) {
+        godot::UtilityFunctions::push_error("ManifoldWorld: mf_clone failed");
+        return;
+    }
+    mf_default_planet_erosion_params(&job->params);
+    const uint32_t n = uint32_t(erosion_resolution_);
+    job->params.resolution = n;
+    job->params.droplets.droplets = uint32_t(std::fmin(double(erosion_droplets_) * 6.0 * n * n, 4.0e9));
+    job->params.droplets.seed = uint32_t(erosion_seed_);
+    job->params.thermal.talus = erosion_talus_;
+    erosion_job_ = std::move(job);
+    erosion_task_ = godot::WorkerThreadPool::get_singleton()->add_task(
+        callable_mp(this, &ManifoldWorld::run_erosion_job), false, "Manifold erosion");
+}
+
+// Worker thread: touches nothing but the job, then hands back to the main thread.
+void ManifoldWorld::run_erosion_job()
+{
+    ErosionJob& job = *erosion_job_;
+    const auto start = std::chrono::steady_clock::now();
+    job.ok = mf_erode_planet(job.context, &job.params) == MF_OK;
+    job.ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+    callable_mp(this, &ManifoldWorld::finish_erosion).call_deferred();
+}
+
+void ManifoldWorld::collect_erosion(bool wait)
+{
+    if (erosion_task_ < 0)
+        return;
+    auto* pool = godot::WorkerThreadPool::get_singleton();
+    if (!wait && !pool->is_task_completed(erosion_task_))
+        return;
+    pool->wait_for_task_completion(erosion_task_);
+    erosion_task_ = -1;
+}
+
+void ManifoldWorld::finish_erosion()
+{
+    if (erosion_task_ < 0 || !erosion_job_)
+        return;
+    collect_erosion(true);
+    std::unique_ptr<ErosionJob> job = std::move(erosion_job_);
+    if (erosion_pending_) {
+        // Settings changed under it: drop it and bake what's asked for now.
+        erosion_pending_ = false;
+        schedule_erosion();
+        return;
+    }
+    if (!erosion_)
+        return; // turned off mid-bake (schedule_erosion cleared the world then)
+    if (!job->ok) {
+        godot::UtilityFunctions::push_error("ManifoldWorld: mf_erode_planet failed");
+        return;
+    }
+    mf_planet_erosion_view view{};
+    mf_get_planet_erosion(job->context, &view);
+    if (mf_set_planet_erosion(context_, view.resolution, view.offsets) != MF_OK) {
+        godot::UtilityFunctions::push_error("ManifoldWorld: mf_set_planet_erosion failed");
+        return;
+    }
+    last_erosion_ms_ = job->ms;
+    godot::UtilityFunctions::print("Manifold erosion: ", int64_t(view.resolution), "^2 texels per face in ",
+                                   int64_t(job->ms), " ms");
+    upload_erosion();
+    ++world_version_;
+    dirty_ = true;
+    has_mesh_ = false; // remesh now, not when the viewer next moves
+    update_raymarch_material();
+    emit_signal("erosion_baked");
+}
+
+void ManifoldWorld::upload_erosion()
+{
+    mf_planet_erosion_view view{};
+    if (context_)
+        mf_get_planet_erosion(context_, &view);
+    if (view.resolution == 0) {
+        erosion_texture_.unref();
+        return;
+    }
+    const int n = int(view.resolution);
+    const size_t face = size_t(n) * size_t(n);
+    godot::TypedArray<godot::Image> images;
+    for (int f = 0; f < 6; ++f) {
+        godot::PackedByteArray bytes;
+        bytes.resize(int64_t(face * sizeof(float)));
+        std::memcpy(bytes.ptrw(), view.offsets + face * size_t(f), face * sizeof(float));
+        images.push_back(godot::Image::create_from_data(n, n, false, godot::Image::FORMAT_RF, bytes));
+    }
+    godot::Ref<godot::Texture2DArray> texture;
+    texture.instantiate();
+    if (texture->create_from_images(images) != godot::OK) {
+        godot::UtilityFunctions::push_error("ManifoldWorld: couldn't make the erosion texture");
+        return;
+    }
+    erosion_texture_ = texture;
+}
+
+void ManifoldWorld::set_erosion(bool enabled)
+{
+    erosion_ = enabled;
+    schedule_erosion();
+}
+
+void ManifoldWorld::set_erosion_resolution(int texels)
+{
+    erosion_resolution_ = std::clamp(texels, 16, 4096);
+    if (erosion_)
+        schedule_erosion();
+}
+
+void ManifoldWorld::set_erosion_droplets(float per_texel)
+{
+    erosion_droplets_ = std::fmax(per_texel, 0.0f);
+    if (erosion_)
+        schedule_erosion();
+}
+
+void ManifoldWorld::set_erosion_seed(int seed)
+{
+    erosion_seed_ = seed;
+    if (erosion_)
+        schedule_erosion();
+}
+
+void ManifoldWorld::set_erosion_talus(float talus)
+{
+    erosion_talus_ = std::fmax(talus, 0.0f);
+    if (erosion_)
+        schedule_erosion();
+}
+
 void ManifoldWorld::_bind_methods()
 {
     using godot::ClassDB;
@@ -696,6 +858,32 @@ void ManifoldWorld::_bind_methods()
     ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "raymarch_material", godot::PROPERTY_HINT_RESOURCE_TYPE,
                               "ShaderMaterial"),
                  "set_raymarch_material", "get_raymarch_material");
+
+    ClassDB::bind_method(D_METHOD("set_erosion", "enabled"), &ManifoldWorld::set_erosion);
+    ClassDB::bind_method(D_METHOD("get_erosion"), &ManifoldWorld::get_erosion);
+    ClassDB::bind_method(D_METHOD("set_erosion_resolution", "texels"), &ManifoldWorld::set_erosion_resolution);
+    ClassDB::bind_method(D_METHOD("get_erosion_resolution"), &ManifoldWorld::get_erosion_resolution);
+    ClassDB::bind_method(D_METHOD("set_erosion_droplets", "per_texel"), &ManifoldWorld::set_erosion_droplets);
+    ClassDB::bind_method(D_METHOD("get_erosion_droplets"), &ManifoldWorld::get_erosion_droplets);
+    ClassDB::bind_method(D_METHOD("set_erosion_seed", "seed"), &ManifoldWorld::set_erosion_seed);
+    ClassDB::bind_method(D_METHOD("get_erosion_seed"), &ManifoldWorld::get_erosion_seed);
+    ClassDB::bind_method(D_METHOD("set_erosion_talus", "talus"), &ManifoldWorld::set_erosion_talus);
+    ClassDB::bind_method(D_METHOD("get_erosion_talus"), &ManifoldWorld::get_erosion_talus);
+    ClassDB::bind_method(D_METHOD("is_eroding"), &ManifoldWorld::is_eroding);
+    ClassDB::bind_method(D_METHOD("get_last_erosion_ms"), &ManifoldWorld::get_last_erosion_ms);
+    // The ground moved: anything standing on it may now be inside it.
+    ADD_SIGNAL(godot::MethodInfo("erosion_baked"));
+    ADD_GROUP("Erosion", "erosion");
+    ADD_PROPERTY(PropertyInfo(Variant::BOOL, "erosion"), "set_erosion", "get_erosion");
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "erosion_resolution", godot::PROPERTY_HINT_RANGE,
+                              "16,2048,16,suffix:texels"),
+                 "set_erosion_resolution", "get_erosion_resolution");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "erosion_droplets", godot::PROPERTY_HINT_RANGE,
+                              "0,8,0.05,suffix:per texel"),
+                 "set_erosion_droplets", "get_erosion_droplets");
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "erosion_seed"), "set_erosion_seed", "get_erosion_seed");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "erosion_talus", godot::PROPERTY_HINT_RANGE, "0,2,0.01,suffix:m/m"),
+                 "set_erosion_talus", "get_erosion_talus");
 }
 
 } // namespace manifold_godot
