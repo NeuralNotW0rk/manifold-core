@@ -256,4 +256,80 @@ mf_result mf_erode_droplets(const mf_erosion_params* params, uint32_t width, uin
     return MF_OK;
 }
 
+void mf_default_thermal_params(mf_thermal_params* out_params)
+{
+    if (out_params)
+        *out_params = {40u, 4.0f, 0.7f, 0.5f}; // talus 0.7: about 35 degrees, loose rock
+}
+
+mf_result mf_erode_thermal(const mf_thermal_params* params, uint32_t width, uint32_t height, float* heights,
+                           float* out_moved)
+{
+    if (!params || !heights || width < 2 || height < 2)
+        return MF_ERROR_INVALID_ARGUMENT;
+    const mf_thermal_params& p = *params;
+    if (!(p.cell_size > 0.0f) || !isFinite(p.cell_size) || !(p.talus >= 0.0f) || !isFinite(p.talus)
+        || !(p.rate > 0.0f && p.rate <= 1.0f))
+        return MF_ERROR_INVALID_ARGUMENT;
+    const size_t cells = size_t(width) * size_t(height);
+    for (size_t i = 0; i < cells; ++i)
+        if (!isFinite(heights[i]))
+            return MF_ERROR_INVALID_ARGUMENT;
+    if (out_moved)
+        std::memset(out_moved, 0, cells * sizeof(float));
+
+    struct Neighbour {
+        int dx, dy;
+        float limit; // height difference talus allows over this distance
+    };
+    const float diag = p.cell_size * 1.41421356f;
+    const Neighbour nb[8] = {
+        {-1, -1, p.talus * diag}, {0, -1, p.talus * p.cell_size}, {1, -1, p.talus * diag},
+        {-1, 0, p.talus * p.cell_size}, {1, 0, p.talus * p.cell_size},
+        {-1, 1, p.talus * diag}, {0, 1, p.talus * p.cell_size}, {1, 1, p.talus * diag},
+    };
+
+    std::vector<float> snapshot(cells);
+    const int w = int(width);
+    const int h = int(height);
+    for (uint32_t it = 0; it < p.iterations; ++it) {
+        std::memcpy(snapshot.data(), heights, cells * sizeof(float));
+        bool moved = false;
+        // Interior cells only: the ring neither gives nor takes.
+        for (int y = 1; y < h - 1; ++y) {
+            for (int x = 1; x < w - 1; ++x) {
+                const size_t i = size_t(y) * width + size_t(x);
+                const float hi = snapshot[i];
+                float excess[8];
+                float sum = 0.0f;
+                float most = 0.0f;
+                for (int k = 0; k < 8; ++k) {
+                    const int nx = x + nb[k].dx;
+                    const int ny = y + nb[k].dy;
+                    const bool inside = nx > 0 && ny > 0 && nx < w - 1 && ny < h - 1;
+                    const float e = inside ? hi - snapshot[size_t(ny) * width + size_t(nx)] - nb[k].limit : 0.0f;
+                    excess[k] = e > 0.0f ? e : 0.0f;
+                    sum += excess[k];
+                    most = std::fmax(most, excess[k]);
+                }
+                if (!(sum > 0.0f))
+                    continue;
+                // Half the steepest excess evens that pair; less keeps cells
+                // shedding to several neighbours at once from overshooting.
+                const float amount = p.rate * 0.5f * most;
+                heights[i] -= amount;
+                if (out_moved)
+                    out_moved[i] += amount;
+                for (int k = 0; k < 8; ++k)
+                    if (excess[k] > 0.0f)
+                        heights[size_t(y + nb[k].dy) * width + size_t(x + nb[k].dx)] += amount * excess[k] / sum;
+                moved = true;
+            }
+        }
+        if (!moved)
+            break;
+    }
+    return MF_OK;
+}
+
 } // extern "C"

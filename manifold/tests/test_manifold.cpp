@@ -2002,6 +2002,72 @@ void testErosion()
     EXPECT(std::all_of(flat.begin(), flat.end(), [](float v) { return std::isfinite(v); }));
 }
 
+void testThermal()
+{
+    mf_thermal_params p;
+    mf_default_thermal_params(&p);
+    const uint32_t n = 48;
+    const size_t cells = size_t(n) * n;
+
+    // A plane under talus never moves, bit for bit.
+    std::vector<float> plane(cells);
+    for (uint32_t y = 0; y < n; ++y)
+        for (uint32_t x = 0; x < n; ++x)
+            plane[size_t(y) * n + x] = (float(x) * 0.3f + float(y) * 0.2f) * p.cell_size;
+    std::vector<float> a = plane;
+    std::vector<float> moved(cells, -1.0f);
+    EXPECT(mf_erode_thermal(&p, n, n, a.data(), moved.data()) == MF_OK);
+    EXPECT(std::memcmp(a.data(), plane.data(), cells * sizeof(float)) == 0);
+    EXPECT(std::all_of(moved.begin(), moved.end(), [](float v) { return v == 0.0f; }));
+
+    // A spike slumps into a cone: its material stays on the tile, the border
+    // stays put, and the steepest slope comes down towards talus.
+    std::vector<float> spike(cells, 10.0f);
+    spike[size_t(n / 2) * n + n / 2] = 200.0f;
+    auto steepest = [&](const std::vector<float>& h) {
+        float worst = 0.0f;
+        for (uint32_t y = 1; y + 2 < n; ++y)
+            for (uint32_t x = 1; x + 2 < n; ++x) {
+                const size_t i = size_t(y) * n + x;
+                worst = std::max({worst, std::fabs(h[i] - h[i + 1]), std::fabs(h[i] - h[i + n])});
+            }
+        return worst / p.cell_size;
+    };
+    std::vector<float> b = spike;
+    p.iterations = 4000;
+    EXPECT(mf_erode_thermal(&p, n, n, b.data(), nullptr) == MF_OK);
+    double before = 0.0, after = 0.0;
+    bool borderFixed = true;
+    for (uint32_t y = 0; y < n; ++y) {
+        for (uint32_t x = 0; x < n; ++x) {
+            const size_t i = size_t(y) * n + x;
+            before += spike[i];
+            after += b[i];
+            if (x == 0 || y == 0 || x == n - 1 || y == n - 1)
+                borderFixed = borderFixed && b[i] == spike[i];
+        }
+    }
+    EXPECT(std::fabs(after - before) < 1e-3 * before);
+    EXPECT(borderFixed);
+    EXPECT(b[size_t(n / 2) * n + n / 2] < 60.0f);
+    EXPECT(steepest(b) < p.talus * 1.1f);
+
+    // Same input, same bits.
+    std::vector<float> c = spike;
+    EXPECT(mf_erode_thermal(&p, n, n, c.data(), nullptr) == MF_OK);
+    EXPECT(std::memcmp(b.data(), c.data(), cells * sizeof(float)) == 0);
+
+    // Rejects.
+    mf_thermal_params bad = p;
+    bad.rate = 0.0f;
+    EXPECT(mf_erode_thermal(&bad, n, n, c.data(), nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    bad = p;
+    bad.talus = std::nanf("");
+    EXPECT(mf_erode_thermal(&bad, n, n, c.data(), nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_erode_thermal(nullptr, n, n, c.data(), nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_erode_thermal(&p, n, 1, c.data(), nullptr) == MF_ERROR_INVALID_ARGUMENT);
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -2042,6 +2108,7 @@ int main(int argc, char** argv)
     testDetail(ctx);
     testPlanetHeights(ctx);
     testErosion();
+    testThermal();
     mf_destroy(ctx);
 
     if (failures == 0)

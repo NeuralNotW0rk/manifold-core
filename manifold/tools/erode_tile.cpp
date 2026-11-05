@@ -1,11 +1,12 @@
 // manifold_erode: cuts a square tile from the planet's terrain, erodes it with
-// mf_erode_droplets and writes what it made, for looking at and for training
+// mf_erode_droplets and mf_erode_thermal and writes what it made, for looking at and for training
 // data. Each map is a float32 .npy (row-major, shape [size, size]):
 //   input.npy      height before, metres above planet radius
 //   height.npy     height after
 //   eroded.npy     metres of rock removed
 //   deposited.npy  metres of sediment laid down
 //   flow.npy       water through each cell, summed over droplet steps
+//   slumped.npy    metres that slid out of each cell in thermal passes
 // preview.png shows hillshades before and after, log flow, and net change
 // (red removed, green laid down).
 //
@@ -13,6 +14,10 @@
 //                  [--seed S] [--planet-seed S] [--dir X,Y,Z] [--steps N]
 //                  [--capacity C] [--erode R] [--deposit R] [--radius M]
 //                  [--inertia I] [--evaporation E] [--pad N]
+//                  [--passes P] [--thermal N] [--talus T]
+// The droplets and --thermal iterations (0 turns slumping off) are split
+// over --passes rounds of droplets then slumping, so walls the water cuts
+// slump into the channels later droplets clear.
 // The tile is eroded with --pad cells of terrain around it (default size / 8)
 // and then cropped, so its edges aren't the simulation's fixed border.
 // --droplets defaults to one per cell of the padded tile.
@@ -174,6 +179,9 @@ int main(int argc, char** argv)
     V3 dir{0.3f, 0.8f, 0.5f};
     mf_erosion_params ep;
     mf_default_erosion_params(&ep);
+    mf_thermal_params tp;
+    mf_default_thermal_params(&tp);
+    uint32_t passes = 4;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -199,6 +207,9 @@ int main(int argc, char** argv)
         else if (a == "--inertia") ep.inertia = f();
         else if (a == "--evaporation") ep.evaporation = f();
         else if (a == "--pad") pad = u();
+        else if (a == "--passes") passes = std::max(u(), 1u);
+        else if (a == "--thermal") tp.iterations = u();
+        else if (a == "--talus") tp.talus = f();
         else {
             std::fprintf(stderr, "unknown option %s\n", a.c_str());
             return 2;
@@ -248,16 +259,41 @@ int main(int argc, char** argv)
     mf_planet_heights(ctx, dirs.data(), uint32_t(fullCells), input.data());
     mf_destroy(ctx);
 
-    std::vector<float> heights = input, eroded(fullCells), deposited(fullCells), flow(fullCells);
-    const mf_erosion_maps maps{eroded.data(), deposited.data(), flow.data()};
-    const auto t0 = std::chrono::steady_clock::now();
-    const mf_result r = mf_erode_droplets(&ep, full, full, heights.data(), &maps);
-    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    if (r != MF_OK) {
-        std::fprintf(stderr, "mf_erode_droplets failed (%d): check the parameters\n", int(r));
-        return 1;
+    tp.cell_size = ep.cell_size;
+    std::vector<float> heights = input, eroded(fullCells), deposited(fullCells), flow(fullCells),
+                       slumped(fullCells);
+    std::vector<float> passE(fullCells), passD(fullCells), passF(fullCells), passS(fullCells);
+    const mf_erosion_maps maps{passE.data(), passD.data(), passF.data()};
+    double dropletMs = 0.0, thermalMs = 0.0;
+    const uint32_t totalDroplets = ep.droplets;
+    const uint32_t totalThermal = tp.iterations;
+    for (uint32_t pass = 0; pass < passes; ++pass) {
+        mf_erosion_params pe = ep;
+        pe.droplets = totalDroplets / passes + (pass < totalDroplets % passes ? 1u : 0u);
+        pe.seed = ep.seed + pass * 7919u;
+        mf_thermal_params pt = tp;
+        pt.iterations = totalThermal / passes + (pass < totalThermal % passes ? 1u : 0u);
+        const auto start = std::chrono::steady_clock::now();
+        if (mf_erode_droplets(&pe, full, full, heights.data(), &maps) != MF_OK) {
+            std::fprintf(stderr, "mf_erode_droplets failed: check the parameters\n");
+            return 1;
+        }
+        const auto mid = std::chrono::steady_clock::now();
+        if (pt.iterations > 0 && mf_erode_thermal(&pt, full, full, heights.data(), passS.data()) != MF_OK) {
+            std::fprintf(stderr, "mf_erode_thermal failed: check the parameters\n");
+            return 1;
+        }
+        const auto end = std::chrono::steady_clock::now();
+        dropletMs += std::chrono::duration<double, std::milli>(mid - start).count();
+        thermalMs += std::chrono::duration<double, std::milli>(end - mid).count();
+        for (size_t i = 0; i < fullCells; ++i) {
+            eroded[i] += passE[i];
+            deposited[i] += passD[i];
+            flow[i] += passF[i];
+            slumped[i] += pt.iterations > 0 ? passS[i] : 0.0f;
+        }
     }
-    for (std::vector<float>* m : {&input, &heights, &eroded, &deposited, &flow}) {
+    for (std::vector<float>* m : {&input, &heights, &eroded, &deposited, &flow, &slumped}) {
         std::vector<float> crop(size_t(size) * size);
         for (uint32_t y = 0; y < size; ++y)
             std::copy_n(m->begin() + ptrdiff_t(size_t(y + pad) * full + pad), size,
@@ -266,23 +302,26 @@ int main(int argc, char** argv)
     }
     const size_t cells = size_t(size) * size;
 
-    double sumE = 0, sumD = 0, maxE = 0, maxD = 0;
+    double sumE = 0, sumD = 0, maxE = 0, maxD = 0, sumS = 0;
     for (size_t i = 0; i < cells; ++i) {
+        sumS += slumped[i];
         sumE += eroded[i];
         sumD += deposited[i];
         maxE = std::max(maxE, double(eroded[i]));
         maxD = std::max(maxD, double(deposited[i]));
     }
     const double area = double(cells);
-    std::printf("%u x %u cells of %.2f m (padded to %u), %u droplets: %.0f ms (%.2f us per droplet)\n", size,
-                size, ep.cell_size, full, ep.droplets, ms, ep.droplets ? ms * 1000.0 / ep.droplets : 0.0);
-    std::printf("in the crop: mean eroded %.3f m (max %.2f), mean deposited %.3f m (max %.2f), net lowering %.3f m\n", sumE / area,
-                maxE, sumD / area, maxD, (sumE - sumD) / area);
+    std::printf("%u x %u cells of %.2f m (padded to %u), %u passes: %u droplets in %.0f ms, %u thermal "
+                "iterations in %.0f ms\n",
+                size, size, ep.cell_size, full, passes, totalDroplets, dropletMs, totalThermal, thermalMs);
+    std::printf("in the crop: mean eroded %.3f m (max %.2f), mean deposited %.3f m (max %.2f), net lowering "
+                "%.3f m, mean slumped %.3f m\n",
+                sumE / area, maxE, sumD / area, maxD, (sumE - sumD) / area, sumS / area);
 
     std::filesystem::create_directories(out);
     bool ok = writeNpy(out / "input.npy", input, size) && writeNpy(out / "height.npy", heights, size)
            && writeNpy(out / "eroded.npy", eroded, size) && writeNpy(out / "deposited.npy", deposited, size)
-           && writeNpy(out / "flow.npy", flow, size);
+           && writeNpy(out / "flow.npy", flow, size) && writeNpy(out / "slumped.npy", slumped, size);
 
     // Preview: four panels side by side.
     const uint32_t pw = size * 4;

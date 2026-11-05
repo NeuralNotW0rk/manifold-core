@@ -474,6 +474,28 @@ MF_API void mf_default_erosion_params(mf_erosion_params* out_params);
 MF_API mf_result mf_erode_droplets(const mf_erosion_params* params, uint32_t width, uint32_t height,
                                    float* heights, const mf_erosion_maps* out_maps);
 
+/* Thermal erosion: wherever ground is steeper than talus towards any of
+ * its 8 neighbours, rate of half the steepest excess slides downhill, split
+ * between the neighbours by how far each is over. Every cell moves from
+ * the same snapshot, so the result doesn't depend on order. Slopes at or
+ * under talus never change. */
+typedef struct mf_thermal_params {
+    uint32_t iterations;
+    float cell_size; /* metres between samples; > 0 */
+    float talus;     /* steepest slope that holds, m/m (tan of the angle of repose); >= 0 */
+    float rate;      /* (0, 1]: share of the excess moved per iteration */
+} mf_thermal_params;
+
+MF_API void mf_default_thermal_params(mf_thermal_params* out_params);
+
+/* Slumps heights (as mf_erode_droplets lays them out) in place, keeping the
+ * outermost ring fixed; what moves stays inside the ring, so sum(heights)
+ * holds. out_moved, if not null, gets the metres that slid out of each cell
+ * over all iterations. Fails with MF_ERROR_INVALID_ARGUMENT for a tile
+ * smaller than 2x2, non-finite heights or parameters out of range. */
+MF_API mf_result mf_erode_thermal(const mf_thermal_params* params, uint32_t width, uint32_t height,
+                                  float* heights, float* out_moved);
+
 #ifdef __cplusplus
 }
 #endif
