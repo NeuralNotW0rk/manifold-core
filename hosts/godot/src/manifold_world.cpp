@@ -70,17 +70,48 @@ godot::Ref<godot::Texture2DArray> face_texture(const float* data, int n)
     return texture;
 }
 
-// The bake's water levels as terrain.gdshader draws them: a texel under
-// water keeps its level, and so does a dry texel next to one (taking the
-// highest), so the level is flat across the shore and the shore lands
-// where the exact ground crosses it. Other dry texels sit far under the
-// ground. Empty if the bake has no water. Slow (the planet's height at
-// every texel): run it off the main thread.
-std::vector<float> water_for_drawing(const mf_context* ctx)
+// Six n x n faces of RGBA8 texels as a texture array; null if Godot won't
+// make it.
+godot::Ref<godot::Texture2DArray> face_texture_rgba8(const uint8_t* data, int n)
+{
+    const size_t face = size_t(n) * size_t(n) * 4;
+    godot::TypedArray<godot::Image> images;
+    for (int f = 0; f < 6; ++f) {
+        godot::PackedByteArray bytes;
+        bytes.resize(int64_t(face));
+        std::memcpy(bytes.ptrw(), data + face * size_t(f), face);
+        images.push_back(godot::Image::create_from_data(n, n, false, godot::Image::FORMAT_RGBA8, bytes));
+    }
+    godot::Ref<godot::Texture2DArray> texture;
+    texture.instantiate();
+    if (texture->create_from_images(images) != godot::OK) {
+        godot::UtilityFunctions::push_error("ManifoldWorld: couldn't make a planet texture array");
+        return {};
+    }
+    return texture;
+}
+
+// The bake's water as terrain.gdshader draws it, both laid out as the
+// offsets are:
+//   levels: the water surface, the bake's own (sea, lakes, and rivers
+//     bank-full over their beds; see mf_water_kind). A dry texel next to water takes its
+//     level (a lake's highest, else a river's lowest), so the surface is
+//     flat across the bank and the bank lands where the exact ground
+//     crosses it. Other dry texels sit far under the ground.
+//   flow: RGBA8, the way the water runs as the face's (s, t) axes mapped
+//     from [-1, 1] (rg), its speed over kMaxFlowSpeed (b), and 1 where it's
+//     a river, 0 where it's still (a).
+// Empty if the bake has no water. Slow (the planet's height at every
+// texel): run it off the main thread.
+constexpr float kMaxFlowSpeed = 4.0f; // m/s, terrain.gdshader's kMaxFlowSpeed
+
+WaterDrawing water_for_drawing(const mf_context* ctx)
 {
     mf_planet_erosion_view view{};
     if (mf_get_planet_erosion(ctx, &view) != MF_OK || !view.water_levels)
         return {};
+    mf_planet_params planet{};
+    mf_get_planet_params(ctx, &planet);
     // The faces as sdeCubeFace has them: direction = normal + s * u + t * v.
     static const float kBasis[6][3][3] = {
         {{1, 0, 0}, {0, 0, -1}, {0, 1, 0}}, {{-1, 0, 0}, {0, 0, 1}, {0, 1, 0}},
@@ -93,8 +124,25 @@ std::vector<float> water_for_drawing(const mf_context* ctx)
     std::vector<float> tangents(static_cast<size_t>(n));
     for (int i = 0; i < n; ++i)
         tangents[size_t(i)] = std::tan(((float(i) + 0.5f) * 2.0f / float(n) - 1.0f) * 0.785398163f);
-    std::vector<float> dirs(face * 3), ground(face), out(face * 6);
-    std::vector<uint8_t> wet(face);
+    // Unit direction through texel index g (any face).
+    const auto direction = [&](size_t g, float out[3]) {
+        const auto& b = kBasis[g / face];
+        const size_t x = g % size_t(n), y = (g % face) / size_t(n);
+        float len = 0.0f;
+        for (int k = 0; k < 3; ++k) {
+            out[k] = b[0][k] + b[1][k] * tangents[x] + b[2][k] * tangents[y];
+            len += out[k] * out[k];
+        }
+        len = std::sqrt(len);
+        for (int k = 0; k < 3; ++k)
+            out[k] /= len;
+    };
+
+    WaterDrawing drawing;
+    drawing.levels.assign(face * 6, kDry);
+    drawing.flow.assign(face * 6 * 4, 0);
+    std::vector<float> dirs(face * 3), ground(face);
+    std::vector<uint8_t> kind(face); // here: 0 dry, 1 still, 2 river
     for (int f = 0; f < 6; ++f) {
         const auto& b = kBasis[f];
         for (int y = 0; y < n; ++y)
@@ -104,31 +152,95 @@ std::vector<float> water_for_drawing(const mf_context* ctx)
                         b[0][k] + b[1][k] * tangents[size_t(x)] + b[2][k] * tangents[size_t(y)];
         if (mf_planet_heights(ctx, dirs.data(), uint32_t(face), ground.data()) != MF_OK)
             return {};
-        const float* level = view.water_levels + face * size_t(f);
-        for (size_t i = 0; i < face; ++i)
-            wet[i] = level[i] > ground[i] + 1.0e-3f;
-        float* drawn = out.data() + face * size_t(f);
+        const size_t base = face * size_t(f);
+        const float* level = view.water_levels + base;
+        float* drawn = drawing.levels.data() + base;
+        uint8_t* flow = drawing.flow.data() + base * 4;
+        for (size_t i = 0; i < face; ++i) {
+            const uint8_t k = view.water_kinds ? view.water_kinds[base + i] : uint8_t(MF_WATER_NONE);
+            const bool still = view.water_kinds ? (k == MF_WATER_SEA || k == MF_WATER_LAKE)
+                                                : level[i] > ground[i] + 1.0e-3f;
+            if (still) {
+                kind[i] = 1;
+                drawn[i] = level[i];
+            } else if (k == MF_WATER_RIVER && view.drainage && view.drains_to) {
+                kind[i] = 2;
+                const float depth = std::max(level[i] - ground[i], 0.05f);
+                drawn[i] = level[i];
+                // Which way it runs and how fast (Manning's formula, n ~ 0.035):
+                // where it drains, or for a texel joining a diagonal step
+                // (which drains elsewhere), the lowest water beside it.
+                uint32_t to = view.drains_to[base + i];
+                if (to == UINT32_MAX || view.water_kinds[to] == MF_WATER_NONE) {
+                    const size_t x = i % size_t(n), y = i / size_t(n);
+                    float lowest = level[i];
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            const long long nx = (long long)x + dx, ny = (long long)y + dy;
+                            if (nx < 0 || ny < 0 || nx >= n || ny >= n)
+                                continue;
+                            const size_t j = base + size_t(ny) * size_t(n) + size_t(nx);
+                            if (view.water_kinds[j] != MF_WATER_NONE && view.water_levels[j] < lowest) {
+                                lowest = view.water_levels[j];
+                                to = uint32_t(j);
+                            }
+                        }
+                }
+                float s = 0.0f, t = 0.0f, speed = 0.0f;
+                if (to != UINT32_MAX) {
+                    float a[3], c[3];
+                    direction(base + i, a);
+                    direction(to, c);
+                    const float d[3] = {c[0] - a[0], c[1] - a[1], c[2] - a[2]};
+                    s = d[0] * b[1][0] + d[1] * b[1][1] + d[2] * b[1][2];
+                    t = d[0] * b[2][0] + d[1] * b[2][1] + d[2] * b[2][2];
+                    const float len = std::sqrt(s * s + t * t);
+                    if (len > 0.0f) {
+                        s /= len;
+                        t /= len;
+                    }
+                    const float run = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]) * planet.radius;
+                    const float slope = std::max((level[i] - view.water_levels[to]) / std::max(run, 1.0e-3f), 1.0e-4f);
+                    speed = std::clamp(30.0f * std::pow(depth, 0.667f) * std::sqrt(slope), 0.1f, kMaxFlowSpeed);
+                }
+                flow[i * 4 + 0] = uint8_t(std::lround((s * 0.5f + 0.5f) * 255.0f));
+                flow[i * 4 + 1] = uint8_t(std::lround((t * 0.5f + 0.5f) * 255.0f));
+                flow[i * 4 + 2] = uint8_t(std::lround(speed / kMaxFlowSpeed * 255.0f));
+                flow[i * 4 + 3] = 255;
+            } else {
+                kind[i] = 0;
+            }
+        }
+        // Banks: dry texels take the level (and flow) of the water beside them.
         for (int y = 0; y < n; ++y)
             for (int x = 0; x < n; ++x) {
                 const size_t i = size_t(y) * size_t(n) + size_t(x);
-                if (wet[i]) {
-                    drawn[i] = level[i];
+                if (kind[i] != 0)
                     continue;
-                }
-                float best = kDry;
+                float lake = kDry, river = -kDry;
+                size_t from = i;
                 for (int dy = -1; dy <= 1; ++dy)
                     for (int dx = -1; dx <= 1; ++dx) {
                         const int nx = x + dx, ny = y + dy;
                         if (nx < 0 || ny < 0 || nx >= n || ny >= n)
                             continue;
                         const size_t j = size_t(ny) * size_t(n) + size_t(nx);
-                        if (wet[j])
-                            best = std::max(best, level[j]);
+                        if (kind[j] == 1)
+                            lake = std::max(lake, drawn[j]);
+                        else if (kind[j] == 2 && drawn[j] < river) {
+                            river = drawn[j];
+                            from = j;
+                        }
                     }
-                drawn[i] = best;
+                if (lake > kDry) {
+                    drawn[i] = lake;
+                } else if (from != i) {
+                    drawn[i] = river;
+                    std::memcpy(flow + i * 4, flow + from * 4, 4);
+                }
             }
     }
-    return out;
+    return drawing;
 }
 
 // The Mandelbox preset added to the planet, its box as wide as the planet
@@ -260,6 +372,7 @@ void ManifoldWorld::update_raymarch_material()
     m.set_shader_parameter("planet_erosion_size",
                            erosion_texture_.is_valid() ? static_cast<int64_t>(erosion_texture_->get_width()) : 0);
     m.set_shader_parameter("planet_water", water_texture_);
+    m.set_shader_parameter("planet_water_flow", water_flow_texture_);
     m.set_shader_parameter("planet_water_size",
                            water_texture_.is_valid() ? static_cast<int64_t>(water_texture_->get_width()) : 0);
 
@@ -748,6 +861,9 @@ void ManifoldWorld::schedule_erosion()
     job->params.thermal.talus = erosion_talus_;
     job->params.sea_level = erosion_sea_level_;
     job->params.outlet_incision = erosion_outlet_incision_;
+    job->params.stream_power = erosion_stream_power_;
+    job->params.river_area = erosion_river_area_;
+    job->params.river_depth = erosion_river_depth_;
     erosion_job_ = std::move(job);
     erosion_task_ = godot::WorkerThreadPool::get_singleton()->add_task(
         callable_mp(this, &ManifoldWorld::run_erosion_job), false, "Manifold erosion");
@@ -812,7 +928,7 @@ void ManifoldWorld::finish_erosion()
     emit_signal("erosion_baked");
 }
 
-void ManifoldWorld::upload_erosion(const std::vector<float>& water)
+void ManifoldWorld::upload_erosion(const WaterDrawing& water)
 {
     mf_planet_erosion_view view{};
     if (context_)
@@ -820,12 +936,15 @@ void ManifoldWorld::upload_erosion(const std::vector<float>& water)
     if (view.resolution == 0) {
         erosion_texture_.unref();
         water_texture_.unref();
+        water_flow_texture_.unref();
         return;
     }
     const int n = int(view.resolution);
     erosion_texture_ = face_texture(view.offsets, n);
-    water_texture_ = water.size() == size_t(6) * size_t(n) * size_t(n) ? face_texture(water.data(), n)
-                                                                        : godot::Ref<godot::Texture2DArray>();
+    const size_t texels = size_t(6) * size_t(n) * size_t(n);
+    const bool drawn = water.levels.size() == texels && water.flow.size() == texels * 4;
+    water_texture_ = drawn ? face_texture(water.levels.data(), n) : godot::Ref<godot::Texture2DArray>();
+    water_flow_texture_ = drawn ? face_texture_rgba8(water.flow.data(), n) : godot::Ref<godot::Texture2DArray>();
 }
 
 void ManifoldWorld::set_erosion_sea_level(float metres)
@@ -838,6 +957,27 @@ void ManifoldWorld::set_erosion_sea_level(float metres)
 void ManifoldWorld::set_erosion_outlet_incision(float metres)
 {
     erosion_outlet_incision_ = std::fmax(metres, 0.0f);
+    if (erosion_)
+        schedule_erosion();
+}
+
+void ManifoldWorld::set_erosion_stream_power(float strength)
+{
+    erosion_stream_power_ = std::fmax(strength, 0.0f);
+    if (erosion_)
+        schedule_erosion();
+}
+
+void ManifoldWorld::set_erosion_river_area(float square_metres)
+{
+    erosion_river_area_ = std::fmax(square_metres, 1.0f);
+    if (erosion_)
+        schedule_erosion();
+}
+
+void ManifoldWorld::set_erosion_river_depth(float metres)
+{
+    erosion_river_depth_ = std::fmax(metres, 0.0f);
     if (erosion_)
         schedule_erosion();
 }
@@ -971,6 +1111,12 @@ void ManifoldWorld::_bind_methods()
     ClassDB::bind_method(D_METHOD("set_erosion_outlet_incision", "metres"),
                          &ManifoldWorld::set_erosion_outlet_incision);
     ClassDB::bind_method(D_METHOD("get_erosion_outlet_incision"), &ManifoldWorld::get_erosion_outlet_incision);
+    ClassDB::bind_method(D_METHOD("set_erosion_stream_power", "strength"), &ManifoldWorld::set_erosion_stream_power);
+    ClassDB::bind_method(D_METHOD("get_erosion_stream_power"), &ManifoldWorld::get_erosion_stream_power);
+    ClassDB::bind_method(D_METHOD("set_erosion_river_area", "square_metres"), &ManifoldWorld::set_erosion_river_area);
+    ClassDB::bind_method(D_METHOD("get_erosion_river_area"), &ManifoldWorld::get_erosion_river_area);
+    ClassDB::bind_method(D_METHOD("set_erosion_river_depth", "metres"), &ManifoldWorld::set_erosion_river_depth);
+    ClassDB::bind_method(D_METHOD("get_erosion_river_depth"), &ManifoldWorld::get_erosion_river_depth);
     ClassDB::bind_method(D_METHOD("is_eroding"), &ManifoldWorld::is_eroding);
     ClassDB::bind_method(D_METHOD("get_last_erosion_ms"), &ManifoldWorld::get_last_erosion_ms);
     // The ground moved: anything standing on it may now be inside it.
@@ -992,6 +1138,14 @@ void ManifoldWorld::_bind_methods()
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "erosion_outlet_incision", godot::PROPERTY_HINT_RANGE,
                               "0,40,0.5,or_greater,suffix:m"),
                  "set_erosion_outlet_incision", "get_erosion_outlet_incision");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "erosion_stream_power", godot::PROPERTY_HINT_RANGE, "0,10,0.05,or_greater"),
+                 "set_erosion_stream_power", "get_erosion_stream_power");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "erosion_river_area", godot::PROPERTY_HINT_RANGE,
+                              "1000,5000000,1000,or_greater,suffix:m\u00b2"),
+                 "set_erosion_river_area", "get_erosion_river_area");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "erosion_river_depth", godot::PROPERTY_HINT_RANGE,
+                              "0,5,0.05,or_greater,suffix:m"),
+                 "set_erosion_river_depth", "get_erosion_river_depth");
 }
 
 } // namespace manifold_godot

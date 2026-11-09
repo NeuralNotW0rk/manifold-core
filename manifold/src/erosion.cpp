@@ -9,6 +9,9 @@
 // sea instead, and lakes wherever the ground holds water (priority-flood,
 // Barnes, Lehman and Mulla 2014); a lake's outlet can be cut down to drain
 // it, and droplets drop their sediment where they reach standing water.
+// Rivers cut valleys by stream power, the more the more ground drains
+// through them, solved implicitly down the flood's drainage tree (Braun and
+// Willett 2013).
 #include "erosion.h"
 
 #include "sde/sde_cpu.h"
@@ -202,6 +205,20 @@ struct CubeGrid {
 
 constexpr uint32_t kNone = 0xffffffffu;
 
+// Channels, where stream power cuts, begin where this share of river_area
+// drains.
+constexpr float kChannelShare = 0.1f;
+
+// Slumping iterations after each round of cutting outlets or valleys.
+constexpr uint32_t kBreachSlumps = 8;
+
+// Steepest slope (m/m, about 19 degrees) the banks of a fresh cut hold:
+// soil, gentler than the rock talus mf_thermal_params sets.
+constexpr float kBankTalus = 0.35f;
+
+// The deepest river, in river_depths.
+constexpr float kMaxRiverDepths = 6.0f;
+
 // Where water stands and where it goes, from a priority-flood: the ground
 // is flooded inwards from the sea, lowest first, so each texel learns the
 // lowest level water can drain away from it at.
@@ -214,6 +231,12 @@ struct Water {
     std::vector<uint32_t> spill;
     // Every texel: the next one along the way to the sea; kNone at the sea.
     std::vector<uint32_t> down;
+    // Every texel in the order the flood reached it, so each one's down
+    // comes before it: forwards runs from the sea up, backwards from the
+    // ridges down.
+    std::vector<uint32_t> order;
+
+    bool wet(const std::vector<float>& heights, size_t i) const { return level[i] > heights[i]; }
 };
 
 // The 8 texels around i (some may repeat, or be i, at the cube's corners).
@@ -250,6 +273,7 @@ Water flood(const CubeGrid& g, const std::vector<float>& heights, float sea)
     w.level.assign(cells, 0.0f);
     w.spill.assign(cells, kNone);
     w.down.assign(cells, kNone);
+    w.order.reserve(cells);
     std::vector<uint8_t> closed(cells, 0);
     // Open holds dry texels by height; the pit queue holds texels under
     // water, which all share the level of the one that reached them, so
@@ -285,6 +309,7 @@ Water flood(const CubeGrid& g, const std::vector<float>& heights, float sea)
             c = open.top().second;
             open.pop();
         }
+        w.order.push_back(c);
         const float level = w.level[c];
         const bool wet = level > heights[c];
         neighbours(g, c, around);
@@ -305,6 +330,33 @@ Water flood(const CubeGrid& g, const std::vector<float>& heights, float sea)
             }
         }
     }
+
+    // The flood links each texel to whichever neighbour reached it first,
+    // which on dry ground runs along the texel rows. Dry texels drain
+    // instead to their steepest neighbour among those reached before them
+    // (into a lake's surface, if it's one), so the links still only point
+    // earlier in order and form a tree. Lakes keep their way out.
+    std::vector<uint32_t> rank(cells);
+    for (size_t k = 0; k < w.order.size(); ++k)
+        rank[w.order[k]] = uint32_t(k);
+    for (uint32_t c : w.order) {
+        if (w.down[c] == kNone || w.level[c] > heights[c])
+            continue;
+        neighbours(g, c, around);
+        float steepest = -std::numeric_limits<float>::infinity();
+        for (int k = 0; k < 8; ++k) {
+            const uint32_t nb = around[k];
+            if (nb == c || rank[nb] >= rank[c])
+                continue;
+            // around[] lists diagonals at 0, 2, 5 and 7.
+            const bool diagonal = k == 0 || k == 2 || k == 5 || k == 7;
+            const float drop = (heights[c] - w.level[nb]) * (diagonal ? 0.70710678f : 1.0f);
+            if (drop > steepest) {
+                steepest = drop;
+                w.down[c] = nb;
+            }
+        }
+    }
     return w;
 }
 
@@ -313,6 +365,51 @@ Water flood(const CubeGrid& g, const std::vector<float>& heights, float sea)
 // (the ground before any cutting, less the deepest an outlet may be cut).
 // Returns whether anything changed. A lake that only partly drained can
 // be cut again by flooding and breaching again.
+// Square metres of ground draining through each texel, itself included:
+// each texel's own area passed down the tree, ridges first.
+std::vector<float> drainage(const Water& w, float texelArea)
+{
+    std::vector<float> area(w.down.size(), texelArea);
+    for (size_t k = w.order.size(); k-- > 0;) {
+        const uint32_t c = w.order[k];
+        if (w.down[c] != kNone)
+            area[w.down[c]] += area[c];
+    }
+    return area;
+}
+
+// Metres between texel centres a and b, neighbours on the cube.
+float stepLength(const CubeGrid& g, uint32_t a, uint32_t b, float cell)
+{
+    const Pos p = g.at(a);
+    const Pos q = g.at(b);
+    const bool diagonal = p.face == q.face && p.x != q.x && p.y != q.y;
+    return diagonal ? cell * 1.41421356f : cell;
+}
+
+// One implicit step of stream-power erosion, dh/dt = -K A^0.5 S, with
+// strength = K dt (A^0.5 / length is unitless, so it is too). Texels are
+// solved from the sea up, each against its downstream neighbour's new
+// height, which keeps any strength stable: the bed never drops under the
+// texel it drains to. Water is the base level: the sea and lakes don't
+// erode, and a stream into one cuts down only to its surface. Only
+// channels erode, where at least channelArea drains: hillsides are the
+// droplets' and slumping's.
+void streamPower(const CubeGrid& g, const Water& w, const std::vector<float>& area, float strength, float cell,
+                 float channelArea, std::vector<float>& heights)
+{
+    for (uint32_t c : w.order) {
+        const uint32_t r = w.down[c];
+        if (r == kNone || area[c] < channelArea || w.wet(heights, c))
+            continue;
+        const float base = w.wet(heights, r) ? w.level[r] : heights[r];
+        if (!(heights[c] > base))
+            continue;
+        const float f = strength * std::sqrt(area[c]) / stepLength(g, c, r, cell);
+        heights[c] = (heights[c] + f * base) / (1.0f + f);
+    }
+}
+
 bool breach(const Water& w, const std::vector<float>& floor, std::vector<float>& heights)
 {
     const size_t cells = heights.size();
@@ -626,7 +723,9 @@ bool isValid(const mf_planet_erosion_params& p)
     d.cell_size = 1.0f; // derived from the planet
     t.cell_size = 1.0f;
     return p.resolution >= 2 && p.resolution <= 4096 && p.passes >= 1 && isValid(d) && isValid(t)
-        && isFinite(p.sea_level) && p.outlet_incision >= 0.0f && isFinite(p.outlet_incision);
+        && isFinite(p.sea_level) && p.outlet_incision >= 0.0f && isFinite(p.outlet_incision)
+        && p.stream_power >= 0.0f && isFinite(p.stream_power) && p.river_area > 0.0f && isFinite(p.river_area)
+        && p.river_depth >= 0.0f && isFinite(p.river_depth);
 }
 
 PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosion_params& params)
@@ -661,16 +760,31 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
     }
     // Floods, cuts outlets and floods again. One cut per round: a lake
     // whose outlet is cut can still hold smaller lakes behind ridges inside
-    // it, and those are cut in later rounds.
+    // it, and those are cut in later rounds. A cut leaves sheer walls (its
+    // path drops to one height), so they slump before the flood again.
+    mf_thermal_params slump = params.thermal;
+    slump.cell_size = cell;
+    slump.iterations = kBreachSlumps;
+    slump.talus = std::fmin(slump.talus, kBankTalus);
     auto settle = [&] {
         Water w = flood(g, heights, params.sea_level);
-        if (!floor.empty() && breach(w, floor, heights))
+        if (!floor.empty() && breach(w, floor, heights)) {
+            runThermal(g, 6, int(n), int(n), slump, heights.data(), nullptr);
             w = flood(g, heights, params.sea_level);
+        }
         return w;
     };
 
+    const float texelArea = cell * cell;
     for (uint32_t pass = 0; pass < params.passes; ++pass) {
         const Water water = settle();
+        // Valleys first, which the droplets then roughen. Cut into channels
+        // a texel wide they'd be slots, so their banks slump right away.
+        if (params.stream_power > 0.0f) {
+            streamPower(g, water, drainage(water, texelArea), params.stream_power / float(params.passes), cell,
+                        params.river_area * kChannelShare, heights);
+            runThermal(g, 6, int(n), int(n), slump, heights.data(), nullptr);
+        }
         mf_erosion_params d = params.droplets;
         d.cell_size = cell;
         d.droplets = params.droplets.droplets / params.passes + (pass < params.droplets.droplets % params.passes);
@@ -683,7 +797,44 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
             runThermal(g, 6, int(n), int(n), t, heights.data(), nullptr);
     }
     PlanetBake bake;
-    bake.water = settle().level;
+    Water water = settle();
+    bake.drainage = drainage(water, texelArea);
+    bake.kinds.assign(cells, MF_WATER_NONE);
+    for (size_t i = 0; i < cells; ++i) {
+        if (water.wet(heights, i))
+            bake.kinds[i] = water.spill[i] == kNone ? MF_WATER_SEA : MF_WATER_LAKE;
+        else if (bake.drainage[i] >= params.river_area) {
+            // A bed under bank-full water, deeper downstream as rivers are
+            // (depth ~ discharge^0.4).
+            bake.kinds[i] = MF_WATER_RIVER;
+            const float depth = params.river_depth * std::pow(bake.drainage[i] / params.river_area, 0.4f);
+            water.level[i] = heights[i];
+            heights[i] -= std::fmin(depth, kMaxRiverDepths * params.river_depth);
+        }
+    }
+    // A river stepping diagonally would leave a ridge at the two other
+    // corners of the step, between pools. The lower of them is cut too, its
+    // surface the mean of the step's and as deep as the river upstream, so
+    // channels join edge to edge.
+    for (size_t i = 0; i < cells; ++i) {
+        const uint32_t r = water.down[i];
+        if (bake.kinds[i] != MF_WATER_RIVER || r == kNone)
+            continue;
+        const Pos a = g.at(i);
+        const Pos b = g.at(r);
+        if (a.face != b.face || a.x == b.x || a.y == b.y)
+            continue;
+        const size_t o1 = g.index(a.face, int(b.x), int(a.y));
+        const size_t o2 = g.index(a.face, int(a.x), int(b.y));
+        if (bake.kinds[o1] != MF_WATER_NONE || bake.kinds[o2] != MF_WATER_NONE)
+            continue; // already joined
+        const size_t o = heights[o1] <= heights[o2] ? o1 : o2;
+        bake.kinds[o] = MF_WATER_RIVER;
+        water.level[o] = 0.5f * (water.level[i] + water.level[r]);
+        heights[o] = std::fmin(heights[o], water.level[o] - (water.level[i] - heights[i]));
+    }
+    bake.water = std::move(water.level);
+    bake.drainsTo = std::move(water.down);
     for (size_t i = 0; i < cells; ++i)
         heights[i] -= before[i];
     bake.offsets = std::move(heights);

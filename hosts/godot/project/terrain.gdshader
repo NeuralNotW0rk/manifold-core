@@ -36,17 +36,34 @@ uniform int planet_erosion_size = 0;
 #define SDE_PLANET_EROSION_LOAD(planet, f, x, y) texelFetch(planet_erosion, ivec3(x, y, int(f)), 0).r
 #include "res://shared/sde_terrain.gdshaderinc"
 
-// The bake's sea and lakes: a layer of water levels per cube face, metres
-// above planet_radius, flat one texel past each shore and far under the
-// ground elsewhere (ManifoldWorld's water_for_drawing); size 0 means none.
+// The bake's water, a layer per cube face of each (ManifoldWorld's
+// water_for_drawing); size 0 means none:
+//   planet_water: water levels, metres above planet_radius, flat one texel
+//     past each bank and far under the ground elsewhere
+//   planet_water_flow: the way it runs as the face's (s, t) axes from
+//     [-1, 1] (rg), its speed over kMaxFlowSpeed (b), and how much of it is
+//     river rather than still water (a)
 // Where the ground is under the level, the pixel is the water's surface,
-// the ground below fading to water_color over water_clarity metres of water.
+// the ground below fading to the water's colour over its clarity in metres
+// of water. Still water (sea, lakes) is clear and smooth, the wind's
+// ripples barely drifting; rivers are murkier and rougher, and their
+// ripples run with the current.
 uniform highp sampler2DArray planet_water : filter_nearest, repeat_disable;
+uniform highp sampler2DArray planet_water_flow : filter_nearest, repeat_disable;
 uniform int planet_water_size = 0;
 uniform vec3 water_color : source_color = vec3(0.02, 0.07, 0.09);
 uniform float water_clarity = 2.5;
 uniform float water_roughness = 0.04;
 uniform float water_shininess = 600.0;
+uniform vec3 river_color : source_color = vec3(0.09, 0.10, 0.06);
+uniform float river_clarity = 0.6;
+uniform float river_roughness = 0.12;
+// Ripples: how steep (unitless slope) on still water and on rivers, and
+// how many metres across.
+uniform float ripple_still = 0.03;
+uniform float ripple_river = 0.3;
+uniform float ripple_size = 1.5;
+const float kMaxFlowSpeed = 4.0; // m/s; ManifoldWorld's kMaxFlowSpeed
 
 uniform vec3 planet_center;
 uniform float planet_radius;
@@ -903,9 +920,10 @@ void vertex()
 }
 #endif
 
-// The water level over unit direction dir, bilinear between texel centres
-// as sdePlanetErosion reads the offsets.
-float water_level(vec3 dir)
+// The water over unit direction dir, bilinear between texel centres as
+// sdePlanetErosion reads the offsets: returns its level, and its flow as
+// (s, t, speed in m/s, riverness) in flow.
+float water_at(vec3 dir, out vec4 flow)
 {
     uint n = uint(planet_water_size);
     vec3 c = sdeCubeFace(dir);
@@ -915,11 +933,84 @@ float water_level(vec3 dir)
     float y = clamp(sdeCubeTexel(c.z, n), 0.0, last);
     float fx = min(floor(x), last - 1.0);
     float fy = min(floor(y), last - 1.0);
+    float u = x - fx;
+    float v = y - fy;
     ivec3 i = ivec3(int(fx), int(fy), face);
-    float a = mix(texelFetch(planet_water, i, 0).r, texelFetch(planet_water, i + ivec3(1, 0, 0), 0).r, x - fx);
-    float b = mix(texelFetch(planet_water, i + ivec3(0, 1, 0), 0).r, texelFetch(planet_water, i + ivec3(1, 1, 0), 0).r,
-                  x - fx);
-    return mix(a, b, y - fy);
+    ivec3 i10 = i + ivec3(1, 0, 0);
+    ivec3 i01 = i + ivec3(0, 1, 0);
+    ivec3 i11 = i + ivec3(1, 1, 0);
+    float a = mix(texelFetch(planet_water, i, 0).r, texelFetch(planet_water, i10, 0).r, u);
+    float b = mix(texelFetch(planet_water, i01, 0).r, texelFetch(planet_water, i11, 0).r, u);
+    vec4 fa = mix(texelFetch(planet_water_flow, i, 0), texelFetch(planet_water_flow, i10, 0), u);
+    vec4 fb = mix(texelFetch(planet_water_flow, i01, 0), texelFetch(planet_water_flow, i11, 0), u);
+    vec4 f = mix(fa, fb, v);
+    flow = vec4(f.r * 2.0 - 1.0, f.g * 2.0 - 1.0, f.b * kMaxFlowSpeed, f.a);
+    return mix(a, b, v);
+}
+
+// How far q is over the water surface below or above it (negative: under
+// it), with the flow there in flow.
+float water_above(vec3 q, out vec4 flow)
+{
+    vec3 rel = q - planet_center;
+    return length(rel) - planet_radius - water_at(normalize(rel), flow);
+}
+
+// The s and t axes of a cube face, as sdeCubeFace has them.
+void face_axes(int face, out vec3 s, out vec3 t)
+{
+    if (face == 0) { s = vec3(0.0, 0.0, -1.0); t = vec3(0.0, 1.0, 0.0); }
+    else if (face == 1) { s = vec3(0.0, 0.0, 1.0); t = vec3(0.0, 1.0, 0.0); }
+    else if (face == 2) { s = vec3(1.0, 0.0, 0.0); t = vec3(0.0, 0.0, -1.0); }
+    else if (face == 3) { s = vec3(1.0, 0.0, 0.0); t = vec3(0.0, 0.0, 1.0); }
+    else if (face == 4) { s = vec3(1.0, 0.0, 0.0); t = vec3(0.0, 1.0, 0.0); }
+    else { s = vec3(-1.0, 0.0, 0.0); t = vec3(0.0, 1.0, 0.0); }
+}
+
+// The ripples' slope at p along the surface's axes a and b: value noise
+// ripple_size across, its gradient per ripple_size.
+vec2 ripple(vec3 p, vec3 a, vec3 b)
+{
+    float k = 1.0 / ripple_size;
+    float e = 0.2 * ripple_size;
+    float h = sdeValueNoise(p * k, 71u);
+    float ha = sdeValueNoise((p + a * e) * k, 71u);
+    float hb = sdeValueNoise((p + b * e) * k, 71u);
+    return vec2(ha - h, hb - h) * (ripple_size / e);
+}
+
+// The water's surface normal at p (up: away from the planet), from its
+// flow (as water_at gives it) on cube face `face`. pixel is a pixel's width
+// there in metres: ripples fade out before they'd shimmer.
+vec3 water_normal(vec3 p, vec3 up, vec4 flow, int face, float time, float pixel)
+{
+    vec3 fs;
+    vec3 ft;
+    face_axes(face, fs, ft);
+    vec3 along = fs * flow.x + ft * flow.y;
+    along -= up * dot(along, up);
+    vec3 a = length(along) > 1.0e-4 ? normalize(along)
+                                    : normalize(cross(up, abs(up.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0)));
+    vec3 b = cross(up, a);
+    vec2 g = vec2(0.0);
+    if (flow.w < 0.999) {
+        // Still water: the wind's ripples drift slowly.
+        g += ripple(p + (a + b) * (time * 0.15), a, b) * ripple_still * (1.0 - flow.w);
+    }
+    if (flow.w > 0.001) {
+        // Running water: two copies of the ripples slide downstream half a
+        // cycle apart, each fading out as it jumps back (a flow map), so
+        // they run with the current without stretching.
+        float period = 1.5;
+        float ph0 = fract(time / period);
+        float ph1 = fract(time / period + 0.5);
+        float w0 = 1.0 - abs(2.0 * ph0 - 1.0);
+        vec3 run = a * (flow.z * period);
+        vec2 moving = ripple(p - run * ph0, a, b) * w0 + ripple(p - run * ph1 + b * 7.3, a, b) * (1.0 - w0);
+        g += moving * ripple_river * flow.w;
+    }
+    g *= clamp(1.0 - 2.0 * pixel / ripple_size, 0.0, 1.0);
+    return normalize(up - a * g.x - b * g.y);
 }
 
 void fragment()
@@ -1067,32 +1158,59 @@ void fragment()
         bumped = n;
     }
 
-    // The planet's own ground under the water: the ray met the water's
-    // surface first (taken as a sphere at the local level) and passed
-    // through it to here. The water was baked for the planet alone, so
-    // other ground under its level (a fractal's, a cave's floor) stays dry,
-    // and so does everything seen from under the surface for now.
+    // The planet's own ground under the water: the ray crossed the water's
+    // surface on the way here, and passed through to here. The surface is
+    // found by stepping back from here until above it, then bisecting: a
+    // river's surface falls along its course, so no one level would do
+    // (a sphere at this point's level floated over lower ground nearby).
+    // The water was baked for the planet alone, so other ground under its
+    // level (a fractal's, a cave's floor) stays dry, and so does everything
+    // seen from under the surface for now.
     hit_water = 0.0;
     if (planet_water_size > 0 && material_view == 0) {
         vec3 rel = p - planet_center;
         vec3 dir = normalize(rel);
         float height = length(rel) - planet_radius;
-        float level = water_level(dir);
-        vec3 oc = ro - planet_center;
-        float c = dot(oc, oc) - (planet_radius + level) * (planet_radius + level);
-        if (level > height && c > 0.0
+        vec4 flow;
+        float level = water_at(dir, flow);
+        if (level > height && water_above(ro, flow) > 0.0
             && abs(height - sdePlanetHeight(world_planet(), dir)) < max(0.5, 0.004 * t)) {
-            float b = dot(oc, rd);
-            float enter = clamp(-b - sqrt(max(b * b - c, 0.0)), 0.0, t);
-            float seen = exp(-(t - enter) / max(water_clarity, 0.01));
-            albedo = mix(water_color, albedo, seen);
-            roughness = mix(water_roughness, roughness, seen);
-            occlusion = mix(1.0, occlusion, seen);
-            t = enter;
-            p = ro + rd * t;
-            n = normalize(p - planet_center);
-            bumped = normalize(mix(n, bumped, seen * seen));
-            hit_water = 1.0 - seen;
+            float under = t; // under the surface
+            float over = t;  // over it, once found
+            bool found = false;
+            float back = 0.25;
+            for (int k = 0; k < 20 && !found; k++) {
+                over = max(t - back, 0.0);
+                if (water_above(ro + rd * over, flow) > 0.0)
+                    found = true;
+                else
+                    under = over;
+                back *= 2.0;
+            }
+            if (found) {
+                for (int k = 0; k < 10; k++) {
+                    float mid = 0.5 * (over + under);
+                    if (water_above(ro + rd * mid, flow) > 0.0)
+                        over = mid;
+                    else
+                        under = mid;
+                }
+                float enter = 0.5 * (over + under);
+                vec3 surface = ro + rd * enter;
+                water_at(normalize(surface - planet_center), flow);
+                float river = flow.w;
+                float seen = exp(-(t - enter) / max(mix(water_clarity, river_clarity, river), 0.01));
+                albedo = mix(mix(water_color, river_color, river), albedo, seen);
+                roughness = mix(mix(water_roughness, river_roughness, river), roughness, seen);
+                occlusion = mix(1.0, occlusion, seen);
+                float floor_t = t;
+                t = enter;
+                p = surface;
+                n = water_normal(p, normalize(p - planet_center), flow, int(sdeCubeFace(dir).x), TIME,
+                                 pixel * t / max(floor_t, 1.0e-3));
+                bumped = normalize(mix(n, bumped, seen * seen));
+                hit_water = 1.0 - seen;
+            }
         }
     }
 

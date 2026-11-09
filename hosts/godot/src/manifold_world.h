@@ -14,9 +14,17 @@
 #include <godot_cpp/classes/static_body3d.hpp>
 #include <godot_cpp/classes/texture2d_array.hpp>
 
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace manifold_godot {
+
+// A bake's water as terrain.gdshader draws it (see water_for_drawing).
+struct WaterDrawing {
+    std::vector<float> levels;
+    std::vector<uint8_t> flow;
+};
 
 // A Manifold world in a Godot scene. Owns an mf_context and reaches Manifold
 // only through manifold.h, like every other host.
@@ -41,7 +49,7 @@ namespace manifold_godot {
 // With `erosion` on, the planet is eroded (mf_erode_planet) on a worker
 // against a clone, in the editor too; the result replaces the world's
 // erosion when it's done, and the shader reads it from a texture array, with
-// the bake's sea and lakes from another.
+// the bake's water (sea and lakes still, rivers running) from two more.
 // Changing an erosion setting bakes again, and each bake that lands emits
 // erosion_baked. Bakes aren't saved.
 class ManifoldWorld : public godot::Node3D {
@@ -148,6 +156,13 @@ public:
     float get_erosion_sea_level() const { return erosion_sea_level_; }
     void set_erosion_outlet_incision(float metres);
     float get_erosion_outlet_incision() const { return erosion_outlet_incision_; }
+    // mf_planet_erosion_params.stream_power, river_area (m^2) and river_depth (m).
+    void set_erosion_stream_power(float strength);
+    float get_erosion_stream_power() const { return erosion_stream_power_; }
+    void set_erosion_river_area(float square_metres);
+    float get_erosion_river_area() const { return erosion_river_area_; }
+    void set_erosion_river_depth(float metres);
+    float get_erosion_river_depth() const { return erosion_river_depth_; }
     bool is_eroding() const { return erosion_task_ >= 0; }
     float get_last_erosion_ms() const { return last_erosion_ms_; }
 
@@ -181,14 +196,14 @@ private:
         mf_planet_erosion_params params{};
         bool ok = false;
         float ms = 0.0f;
-        std::vector<float> water; // as drawn (water_for_drawing); empty for none
+        WaterDrawing water; // as drawn (water_for_drawing); empty for none
         ~ErosionJob() { mf_destroy(context); }
     };
     void schedule_erosion();
     void run_erosion_job(); // WorkerThreadPool entry point
     void finish_erosion();  // deferred to the main thread when the job ends
     void collect_erosion(bool wait);
-    void upload_erosion(const std::vector<float>& water);
+    void upload_erosion(const WaterDrawing& water);
 
     void apply_fractal(bool clear_carves);
     void on_fractal_changed(); // coalesces edits into one apply per frame
@@ -236,12 +251,16 @@ private:
     float erosion_talus_ = 0.7f;
     float erosion_sea_level_ = 28.0f;
     float erosion_outlet_incision_ = 8.0f;
+    float erosion_stream_power_ = 1.0f;
+    float erosion_river_area_ = 250000.0f;
+    float erosion_river_depth_ = 0.3f;
     bool erosion_pending_ = false; // settings changed while a bake ran
     std::unique_ptr<ErosionJob> erosion_job_;
     int64_t erosion_task_ = -1;
     float last_erosion_ms_ = 0.0f;
     godot::Ref<godot::Texture2DArray> erosion_texture_;
     godot::Ref<godot::Texture2DArray> water_texture_;
+    godot::Ref<godot::Texture2DArray> water_flow_texture_;
 };
 
 } // namespace manifold_godot

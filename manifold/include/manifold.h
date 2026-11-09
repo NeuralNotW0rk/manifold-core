@@ -522,7 +522,20 @@ MF_API mf_result mf_erode_thermal(const mf_thermal_params* params, uint32_t widt
  * which drains shallow lakes and lowers deep ones. Droplets that reach
  * standing water drop what they carry there; at sea they stop, and in a
  * lake they carry on, clear, from its outlet. With no ground under
- * sea_level, the lowest texel is where the water goes. */
+ * sea_level, the lowest texel is where the water goes.
+ *
+ * Rivers cut valleys first in each pass, by stream power: a texel's ground
+ * falls at a rate growing with the square root of the area draining through
+ * it times its slope, towards the texel it drains to (an implicit solve,
+ * stable at any strength; Braun and Willett 2013). It cuts only channels,
+ * where at least a tenth of river_area drains, and leaves hillsides to the
+ * droplets. Water is its base level: no valley is cut below the sea or
+ * lake it runs into.
+ *
+ * Last, rivers get beds: wherever at least river_area drains (and no sea or
+ * lake stands), the ground is lowered by river_depth times (area drained /
+ * river_area)^0.4, as rivers deepen downstream, at most 6 river_depths,
+ * under water standing at the ground's old height (bank-full). */
 typedef struct mf_planet_erosion_params {
     uint32_t resolution;        /* texels along each face edge; 2..4096 */
     uint32_t passes;            /* rounds of droplets then slumping; >= 1 */
@@ -530,7 +543,19 @@ typedef struct mf_planet_erosion_params {
     mf_thermal_params thermal;  /* iterations count all passes; cell_size is ignored */
     float sea_level;            /* metres above the planet's radius */
     float outlet_incision;      /* metres; >= 0; 0 keeps every lake whole */
+    float stream_power;         /* unitless erodibility times time over all passes; >= 0; 0 cuts no valleys */
+    float river_area;           /* square metres draining through a texel that make it a river; > 0 */
+    float river_depth;          /* metres of water in a river draining river_area; >= 0 */
 } mf_planet_erosion_params;
+
+/* What a texel of the planet's water mask holds. */
+typedef enum mf_water_kind {
+    MF_WATER_NONE = 0,  /* dry ground */
+    MF_WATER_SEA = 1,   /* under sea level, joined to the sea */
+    MF_WATER_LAKE = 2,  /* standing water held by the ground, spilling over its rim */
+    MF_WATER_RIVER = 3  /* running water over a bed: at least river_area drains through, or it
+                           joins a river's diagonal step so the channel is joined edge to edge */
+} mf_water_kind;
 
 typedef struct mf_planet_erosion_view {
     uint32_t resolution;   /* 0 when there's none */
@@ -541,10 +566,20 @@ typedef struct mf_planet_erosion_view {
      * wherever it's above the ground. Null when there's no erosion or it
      * came without water. */
     const float* water_levels;
+    /* Also laid out as offsets, and null unless the erosion came from
+     * mf_erode_planet (mf_set_planet_erosion and mf_set_planet_water drop
+     * them): the water mask (mf_water_kind per texel), the square metres
+     * draining through each texel, and where each one's water goes next
+     * (another texel's index, UINT32_MAX at sea). Drains-to links form a
+     * tree rooted at the sea, through lakes and over their outlets. */
+    const uint8_t* water_kinds;
+    const float* drainage;
+    const uint32_t* drains_to;
 } mf_planet_erosion_view;
 
 /* resolution 1024 (about 7.7 m texels on the default planet), 4 passes, one
- * droplet per texel, sea level 28 m, outlets cut up to 8 m, the default
+ * droplet per texel, sea level 28 m, outlets cut up to 8 m, stream power
+ * 1, rivers from 0.25 km^2 drained and 0.3 m deep there, the default
  * droplet and thermal params otherwise. */
 MF_API void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params);
 /* Replaces any erosion with a new bake. Single-threaded and deterministic;

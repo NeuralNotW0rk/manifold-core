@@ -26,8 +26,10 @@
 // --size texels per cube face edge (one droplet per texel unless
 // --droplets), and writes planet.png: the six faces unfolded, hillshaded
 // above (sea dark blue, lakes cyan) and net change below, to check the
-// seams. --sea M and --incision M set the sea level and how deep lake
-// outlets may be cut (see mf_planet_erosion_params).
+// seams; rivers are drawn blue-green. --sea M, --incision M, --stream S
+// and --river-area M2 set the sea level, how deep lake outlets may be cut,
+// stream power and the area that makes a river (see
+// mf_planet_erosion_params).
 #include "manifold.h"
 
 #include <algorithm>
@@ -179,7 +181,7 @@ bool parseDir(const char* s, V3& out)
 // with each face's t pointing up the image (see sdeCubeFace).
 int planetMode(const std::filesystem::path& out, uint32_t n, const mf_erosion_params& ep,
                const mf_thermal_params& tp, uint32_t passes, uint32_t planetSeed, bool planetSeedSet,
-               const float* seaLevel, const float* incision)
+               const float* seaLevel, const float* incision, const float* stream, const float* riverArea)
 {
     mf_planet_params pp;
     mf_default_planet_params(&pp);
@@ -194,6 +196,10 @@ int planetMode(const std::filesystem::path& out, uint32_t n, const mf_erosion_pa
         params.sea_level = *seaLevel;
     if (incision)
         params.outlet_incision = *incision;
+    if (stream)
+        params.stream_power = *stream;
+    if (riverArea)
+        params.river_area = *riverArea;
     params.resolution = n;
     params.passes = passes;
     params.droplets = ep;
@@ -245,10 +251,15 @@ int planetMode(const std::filesystem::path& out, uint32_t n, const mf_erosion_pa
     float deepestLake = 0.0f;
     if (view.water_levels)
         for (size_t i = 0; i < texels; ++i) {
+            // The bake's own mask says where water stands: these heights,
+            // rebuilt as noise plus offset, round a hair off its own.
+            const uint8_t kind = view.water_kinds ? view.water_kinds[i] : uint8_t(MF_WATER_LAKE);
+            if (kind != MF_WATER_SEA && kind != MF_WATER_LAKE)
+                continue; // rivers are drawn apart
             depth[i] = std::max(view.water_levels[i] - heights[i], 0.0f);
             if (!(depth[i] > 0.0f))
                 continue;
-            if (view.water_levels[i] == params.sea_level) {
+            if (kind == MF_WATER_SEA) {
                 ++sea;
             } else {
                 ++lake;
@@ -263,6 +274,35 @@ int planetMode(const std::filesystem::path& out, uint32_t n, const mf_erosion_pa
     std::printf("water: sea level %.1f m over %.1f%%, lakes over %.2f%% (deepest %.1f m); outlets cut up to %.1f m\n",
                 params.sea_level, 100.0 * double(sea) / double(texels), 100.0 * double(lake) / double(texels),
                 deepestLake, params.outlet_incision);
+    size_t river = 0, largestAt = 0, quarterAt = 0;
+    float largest = 0.0f;
+    for (size_t i = 0; view.water_kinds && i < texels; ++i) {
+        river += view.water_kinds[i] == MF_WATER_RIVER;
+        if (view.water_kinds[i] == MF_WATER_RIVER && view.drainage[i] > largest) {
+            largest = view.drainage[i];
+            largestAt = i;
+        }
+    }
+    // A river a quarter the size, to look at somewhere up its course.
+    float quarterOff = 1e30f;
+    for (size_t i = 0; view.water_kinds && i < texels; ++i)
+        if (view.water_kinds[i] == MF_WATER_RIVER && std::fabs(view.drainage[i] - largest * 0.25f) < quarterOff) {
+            quarterOff = std::fabs(view.drainage[i] - largest * 0.25f);
+            quarterAt = i;
+        }
+    std::printf("rivers: %.2f%% of texels (from %.2f km^2 drained), largest drains %.1f km^2; stream power %.3f\n",
+                100.0 * double(river) / double(texels), params.river_area * 1e-6, largest * 1e-6,
+                params.stream_power);
+    if (river > 0) {
+        auto unit = [&](size_t i) {
+            const V3 d = normalize({dirs[i * 3], dirs[i * 3 + 1], dirs[i * 3 + 2]});
+            return d;
+        };
+        const V3 a = unit(largestAt), q = unit(quarterAt);
+        std::printf("largest river's mouth towards %.4f,%.4f,%.4f; a quarter-size one (%.1f km^2) towards "
+                    "%.4f,%.4f,%.4f\n",
+                    a.x, a.y, a.z, view.drainage[quarterAt] * 1e-6, q.x, q.y, q.z);
+    }
 
     const uint32_t w = 4 * n, h = 6 * n;
     std::vector<uint8_t> rgb(size_t(w) * h * 3, 24);
@@ -281,7 +321,11 @@ int planetMode(const std::filesystem::path& out, uint32_t n, const mf_erosion_pa
                 uint8_t* a = &rgb[(size_t(py) * w + px) * 3];
                 a[0] = a[1] = a[2] = uint8_t(sh * 255.0f);
                 const size_t i = (size_t(f) * n + y) * n + x;
-                if (depth[i] > 0.0f) {
+                if (view.water_kinds && view.water_kinds[i] == MF_WATER_RIVER) {
+                    a[0] = uint8_t(30.0f + sh * 40.0f);
+                    a[1] = uint8_t(120.0f + sh * 60.0f);
+                    a[2] = uint8_t(110.0f + sh * 60.0f);
+                } else if (depth[i] > 0.0f) {
                     // Sea dark blue, lakes cyan, deeper darker.
                     const bool isSea = view.water_levels[i] == params.sea_level;
                     const float k = 1.0f / (1.0f + depth[i] * 0.15f);
@@ -323,8 +367,8 @@ int main(int argc, char** argv)
     mf_default_thermal_params(&tp);
     uint32_t passes = 4;
     bool planet = false;
-    float seaLevel = 0.0f, incision = 0.0f;
-    bool seaSet = false, incisionSet = false;
+    float seaLevel = 0.0f, incision = 0.0f, stream = 0.0f, riverArea = 0.0f;
+    bool seaSet = false, incisionSet = false, streamSet = false, riverSet = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -359,6 +403,8 @@ int main(int argc, char** argv)
         else if (a == "--talus") tp.talus = f();
         else if (a == "--sea") { seaLevel = f(); seaSet = true; }
         else if (a == "--incision") { incision = f(); incisionSet = true; }
+        else if (a == "--stream") { stream = f(); streamSet = true; }
+        else if (a == "--river-area") { riverArea = f(); riverSet = true; }
         else {
             std::fprintf(stderr, "unknown option %s\n", a.c_str());
             return 2;
@@ -369,7 +415,8 @@ int main(int argc, char** argv)
         if (!dropletsSet)
             ep.droplets = 6u * size * size;
         return planetMode(out, size, ep, tp, passes, planetSeed, planetSeedSet, seaSet ? &seaLevel : nullptr,
-                          incisionSet ? &incision : nullptr);
+                          incisionSet ? &incision : nullptr, streamSet ? &stream : nullptr,
+                          riverSet ? &riverArea : nullptr);
     }
     if (size < 2) {
         std::fprintf(stderr, "--size must be at least 2\n");

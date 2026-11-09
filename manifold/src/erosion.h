@@ -9,8 +9,11 @@
 namespace manifold {
 
 struct PlanetBake {
-    std::vector<float> offsets; // metres each texel moved
-    std::vector<float> water;   // water surface, metres above radius; the ground where dry
+    std::vector<float> offsets;     // metres each texel moved
+    std::vector<float> water;       // water surface, metres above radius; the ground where dry
+    std::vector<uint8_t> kinds;     // mf_water_kind
+    std::vector<float> drainage;    // square metres draining through each texel
+    std::vector<uint32_t> drainsTo; // next texel towards the sea; UINT32_MAX at sea
 };
 
 // Erodes the planet's noise over a cube-sphere of 6 faces of

@@ -2241,7 +2241,9 @@ void testPlanetErosion()
     bool seaWhereLow = true, notUnder = true;
     for (size_t i = 0; i < water.size(); ++i) {
         // The ground drawn is clamped to [0, amplitude]; the water isn't.
-        if (ground[i] < ep.sea_level)
+        // (A river's bed, cut in after, can dip under it near the coast.)
+        const bool river = view.water_kinds && view.water_kinds[i] == MF_WATER_RIVER;
+        if (ground[i] < ep.sea_level && !river)
             seaWhereLow = seaWhereLow && water[i] == ep.sea_level;
         notUnder = notUnder && std::isfinite(water[i]) && water[i] >= ground[i] - 1e-3f;
         sea += water[i] == ep.sea_level && water[i] > ground[i];
@@ -2250,6 +2252,40 @@ void testPlanetErosion()
     EXPECT(seaWhereLow);
     EXPECT(notUnder);
     EXPECT(sea > int(texels) / 50);
+
+    // The mask, drainage and drains-to links: a tree rooted at the sea,
+    // each link draining more than the texel before it.
+    EXPECT(view.water_kinds && view.drainage && view.drains_to);
+    if (view.water_kinds && view.drainage && view.drains_to) {
+        int kinds[4] = {};
+        int rivers = 0, drained = 0;
+        bool kindsAgree = true, grows = true, reachesSea = true;
+        for (size_t i = 0; i < texels; ++i) {
+            const uint8_t k = view.water_kinds[i];
+            EXPECT(k <= MF_WATER_RIVER);
+            ++kinds[k <= MF_WATER_RIVER ? k : 0];
+            const bool wet = view.water_levels[i] > ground[i] + 1e-3f;
+            if (k == MF_WATER_SEA)
+                kindsAgree = kindsAgree && view.water_levels[i] == ep.sea_level;
+            if (k == MF_WATER_RIVER) { // bank-full over its bed
+                kindsAgree = kindsAgree && wet && view.water_levels[i] - ground[i] <= 6.0f * ep.river_depth + 1e-3f;
+                rivers += 1;
+                drained += view.drainage[i] >= ep.river_area;
+            }
+            if (k == MF_WATER_NONE)
+                kindsAgree = kindsAgree && !wet;
+            const uint32_t to = view.drains_to[i];
+            if (to != UINT32_MAX)
+                grows = grows && to < texels && view.drainage[to] > view.drainage[i];
+            else
+                reachesSea = reachesSea && k == MF_WATER_SEA;
+        }
+        EXPECT(kindsAgree);
+        EXPECT(drained * 2 > rivers); // the rest join diagonal steps
+        EXPECT(grows); // so no cycles: drainage only grows along a path
+        EXPECT(reachesSea);
+        EXPECT(kinds[MF_WATER_SEA] > 0 && kinds[MF_WATER_RIVER] > 0 && kinds[MF_WATER_NONE] > 0);
+    }
 
     // Without cutting outlets, more of the planet stands under lakes.
     mf_context* uncut = nullptr;
@@ -2300,7 +2336,8 @@ void testPlanetErosion()
     EXPECT(mf_set_planet_erosion(ctx, 64, first.data()) == MF_OK);
     EXPECT(mf_planet_heights(ctx, dirs.data(), count, cloned.data()) == MF_OK);
     EXPECT(cloned == eroded);
-    EXPECT(mf_get_planet_erosion(ctx, &view) == MF_OK && view.water_levels == nullptr);
+    EXPECT(mf_get_planet_erosion(ctx, &view) == MF_OK && view.water_levels == nullptr && view.water_kinds == nullptr
+           && view.drainage == nullptr && view.drains_to == nullptr);
     EXPECT(mf_set_planet_water(ctx, 32, water.data()) == MF_ERROR_INVALID_ARGUMENT);
     EXPECT(mf_set_planet_water(ctx, 64, water.data()) == MF_OK);
     EXPECT(mf_get_planet_erosion(ctx, &view) == MF_OK && view.water_levels
@@ -2333,6 +2370,15 @@ void testPlanetErosion()
     EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
     bad = ep;
     bad.sea_level = std::nanf("");
+    EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = ep;
+    bad.stream_power = -1.0f;
+    EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = ep;
+    bad.river_area = 0.0f;
+    EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = ep;
+    bad.river_depth = -1.0f;
     EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
     EXPECT(mf_erode_planet(nullptr, &ep) == MF_ERROR_INVALID_ARGUMENT);
     EXPECT(mf_get_planet_erosion(ctx, nullptr) == MF_ERROR_INVALID_ARGUMENT);

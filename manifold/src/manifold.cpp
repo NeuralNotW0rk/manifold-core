@@ -78,6 +78,9 @@ struct mf_context {
     manifold::sde::SdePlanet planet; // points into erosion
     std::vector<float> erosion;      // mf_erode_planet's offsets; empty for none
     std::vector<float> water;        // its water levels; empty for none
+    std::vector<uint8_t> waterKinds; // mf_erode_planet's mask, drainage and drains-to; empty for none
+    std::vector<float> drainage;
+    std::vector<uint32_t> drainsTo;
     std::vector<mf_carve> carves;
     CarveGrid grid;
     Fractal fractal;
@@ -1318,6 +1321,9 @@ mf_result mf_set_planet_params(mf_context* ctx, const mf_planet_params* params)
     ctx->planet = toSde(*params);
     ctx->erosion = {};
     ctx->water = {};
+    ctx->waterKinds = {};
+    ctx->drainage = {};
+    ctx->drainsTo = {};
     return MF_OK;
 }
 
@@ -1714,6 +1720,9 @@ void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params)
     mf_default_thermal_params(&out_params->thermal);
     out_params->sea_level = 28.0f; // about 45% sea on the default planet's continents
     out_params->outlet_incision = 8.0f;
+    out_params->stream_power = 1.0f;
+    out_params->river_area = 250000.0f;
+    out_params->river_depth = 0.3f;
 }
 
 mf_result mf_erode_planet(mf_context* ctx, const mf_planet_erosion_params* params)
@@ -1724,6 +1733,9 @@ mf_result mf_erode_planet(mf_context* ctx, const mf_planet_erosion_params* param
         manifold::PlanetBake bake = manifold::bakePlanetErosion(ctx->planet, *params);
         ctx->erosion = std::move(bake.offsets);
         ctx->water = std::move(bake.water);
+        ctx->waterKinds = std::move(bake.kinds);
+        ctx->drainage = std::move(bake.drainage);
+        ctx->drainsTo = std::move(bake.drainsTo);
     } catch (const std::bad_alloc&) {
         return MF_ERROR_OUT_OF_MEMORY;
     }
@@ -1738,6 +1750,9 @@ void mf_clear_planet_erosion(mf_context* ctx)
         return;
     ctx->erosion = {};
     ctx->water = {};
+    ctx->waterKinds = {};
+    ctx->drainage = {};
+    ctx->drainsTo = {};
     ctx->planet.erosion = nullptr;
     ctx->planet.erosionSize = 0u;
 }
@@ -1756,6 +1771,9 @@ mf_result mf_set_planet_erosion(mf_context* ctx, uint32_t resolution, const floa
         return MF_ERROR_OUT_OF_MEMORY;
     }
     ctx->water = {};
+    ctx->waterKinds = {};
+    ctx->drainage = {};
+    ctx->drainsTo = {};
     ctx->planet.erosion = ctx->erosion.data();
     ctx->planet.erosionSize = resolution;
     return MF_OK;
@@ -1765,6 +1783,9 @@ mf_result mf_set_planet_water(mf_context* ctx, uint32_t resolution, const float*
 {
     if (!ctx || resolution < 2 || resolution != ctx->planet.erosionSize)
         return MF_ERROR_INVALID_ARGUMENT;
+    ctx->waterKinds = {};
+    ctx->drainage = {};
+    ctx->drainsTo = {};
     if (!water_levels) {
         ctx->water = {};
         return MF_OK;
@@ -1788,6 +1809,9 @@ mf_result mf_get_planet_erosion(const mf_context* ctx, mf_planet_erosion_view* o
     out_view->resolution = ctx->planet.erosionSize;
     out_view->offsets = ctx->planet.erosion;
     out_view->water_levels = ctx->water.empty() ? nullptr : ctx->water.data();
+    out_view->water_kinds = ctx->waterKinds.empty() ? nullptr : ctx->waterKinds.data();
+    out_view->drainage = ctx->drainage.empty() ? nullptr : ctx->drainage.data();
+    out_view->drains_to = ctx->drainsTo.empty() ? nullptr : ctx->drainsTo.data();
     return MF_OK;
 }
 

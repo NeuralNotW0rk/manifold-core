@@ -26,7 +26,8 @@ extends CharacterBody3D
 ##
 ## `--erosion` bakes the planet's erosion at startup (ManifoldWorld.erosion;
 ## `--erosion-resolution N` sets its texels per face, `--erosion-talus T`
-## its talus). `--screenshot PATH` saves a PNG of the view once any bake has
+## its talus, and `--erosion-set NAME=X` any erosion_NAME, as
+## `--erosion-set stream_power=0`). `--screenshot PATH` saves a PNG of the view once any bake has
 ## landed and the world has settled, then quits.
 
 @export var world_path: NodePath
@@ -66,6 +67,11 @@ func _ready() -> void:
 		var talus_arg := args.find("--erosion-talus")
 		if talus_arg >= 0 and talus_arg + 1 < args.size():
 			world.erosion_talus = float(args[talus_arg + 1])
+		for i in args.size() - 1:
+			if args[i] == "--erosion-set":
+				var pair: PackedStringArray = args[i + 1].split("=")
+				if pair.size() == 2:
+					world.set("erosion_" + pair[0], float(pair[1]))
 		world.erosion = true
 	world.erosion_baked.connect(_on_erosion_baked)
 	var shot_arg := args.find("--screenshot")
