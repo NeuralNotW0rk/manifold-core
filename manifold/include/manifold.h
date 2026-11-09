@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 10u
+#define MF_API_VERSION 11u
 
 typedef struct mf_context mf_context;
 
@@ -502,21 +502,39 @@ MF_API mf_result mf_erode_thermal(const mf_thermal_params* params, uint32_t widt
  * droplets and slumping that cross face edges, and the change kept as
  * metres added to the height, bilinear between texels. Every query (eval,
  * raycast, meshing, mf_planet_heights) and the shared GPU code then see the
- * eroded planet. It's static: mf_set_planet_params drops it. */
+ * eroded planet. It's static: mf_set_planet_params drops it.
+ *
+ * Water drains to the sea: ground under sea_level. Before each pass the
+ * ground is flooded from the sea (priority-flood), so every closed basin
+ * holds a lake up to the lowest point of its rim, where it spills over.
+ * Each lake's outlet is then cut down by up to outlet_incision metres,
+ * which drains shallow lakes and lowers deep ones. Droplets that reach
+ * standing water drop what they carry there; at sea they stop, and in a
+ * lake they carry on, clear, from its outlet. With no ground under
+ * sea_level, the lowest texel is where the water goes. */
 typedef struct mf_planet_erosion_params {
     uint32_t resolution;        /* texels along each face edge; 2..4096 */
     uint32_t passes;            /* rounds of droplets then slumping; >= 1 */
     mf_erosion_params droplets; /* droplets counts the whole planet; cell_size is ignored */
     mf_thermal_params thermal;  /* iterations count all passes; cell_size is ignored */
+    float sea_level;            /* metres above the planet's radius */
+    float outlet_incision;      /* metres; >= 0; 0 keeps every lake whole */
 } mf_planet_erosion_params;
 
 typedef struct mf_planet_erosion_view {
     uint32_t resolution;   /* 0 when there's none */
     const float* offsets;  /* 6 * resolution^2 metres: face, then row, then column */
+    /* Laid out as offsets: the water surface in metres above the planet's
+     * radius (the sea level, a lake's level), or the bare ground's height
+     * (planet noise plus offset, unclamped) where it's dry, so water stands
+     * wherever it's above the ground. Null when there's no erosion or it
+     * came without water. */
+    const float* water_levels;
 } mf_planet_erosion_view;
 
 /* resolution 1024 (about 7.7 m texels on the default planet), 4 passes, one
- * droplet per texel, the default droplet and thermal params otherwise. */
+ * droplet per texel, sea level 12 m, outlets cut up to 8 m, the default
+ * droplet and thermal params otherwise. */
 MF_API void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params);
 /* Replaces any erosion with a new bake. Single-threaded and deterministic;
  * the defaults take about half a minute. */
@@ -527,8 +545,14 @@ MF_API void mf_clear_planet_erosion(mf_context* ctx);
  * MF_ERROR_INVALID_ARGUMENT unless resolution is 2..4096 and every offset
  * is finite. */
 MF_API mf_result mf_set_planet_erosion(mf_context* ctx, uint32_t resolution, const float* offsets);
-/* The offsets stay valid until the next mf_erode_planet,
- * mf_clear_planet_erosion or mf_set_planet_params. */
+/* Installs water levels (laid out as mf_planet_erosion_view's) to go with
+ * the erosion already set; null removes them, and mf_set_planet_erosion
+ * does too. Fails with MF_ERROR_INVALID_ARGUMENT unless the context has
+ * erosion of this resolution and every level is finite. */
+MF_API mf_result mf_set_planet_water(mf_context* ctx, uint32_t resolution, const float* water_levels);
+/* The offsets and water levels stay valid until the next mf_erode_planet,
+ * mf_clear_planet_erosion, mf_set_planet_erosion, mf_set_planet_water or
+ * mf_set_planet_params. */
 MF_API mf_result mf_get_planet_erosion(const mf_context* ctx, mf_planet_erosion_view* out_view);
 
 #ifdef __cplusplus

@@ -5,14 +5,22 @@
 //
 // Both run over a grid: a flat tile whose outer ring is held fixed, or the
 // six faces of the planet's cube-sphere, where droplets and slumping carry
-// on across face edges.
+// on across face edges. The planet has no border to drain to, so it gets a
+// sea instead, and lakes wherever the ground holds water (priority-flood,
+// Barnes, Lehman and Mulla 2014); a lake's outlet can be cut down to drain
+// it, and droplets drop their sediment where they reach standing water.
 #include "erosion.h"
 
 #include "sde/sde_cpu.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <limits>
+#include <queue>
+#include <utility>
 #include <vector>
 
 namespace manifold {
@@ -60,6 +68,7 @@ struct Pos {
 //   Pos start(rng)             a random place to drop water
 //   bool move(pos, dx, dy)     step one texel along (dx, dy), turning both onto
 //                              another face if need be; false once off the grid
+//   Pos at(i)                  the centre of the texel cell() numbered i
 
 struct TileGrid {
     int w, h;
@@ -82,6 +91,7 @@ struct TileGrid {
         // Leaving the tile takes the sediment with it.
         return p.x >= 0.0f && p.x < float(w - 1) && p.y >= 0.0f && p.y < float(h - 1);
     }
+    Pos at(size_t i) const { return {0, float(i % size_t(w)), float(i / size_t(w))}; }
 };
 
 struct CubeGrid {
@@ -183,7 +193,151 @@ struct CubeGrid {
         p = {face, std::fmin(std::fmax(ax, -0.5f), edge - 1e-3f), std::fmin(std::fmax(ay, -0.5f), edge - 1e-3f)};
         return true;
     }
+    Pos at(size_t i) const
+    {
+        const size_t nn = size_t(n) * size_t(n);
+        return {int(i / nn), float(i % size_t(n)), float((i % nn) / size_t(n))};
+    }
 };
+
+constexpr uint32_t kNone = 0xffffffffu;
+
+// Where water stands and where it goes, from a priority-flood: the ground
+// is flooded inwards from the sea, lowest first, so each texel learns the
+// lowest level water can drain away from it at.
+struct Water {
+    // The water surface: the sea level, a lake's spill height, or the
+    // ground itself where it's dry (the surface wherever level > height).
+    std::vector<float> level;
+    // Lake texels: the dry rim texel their lake spills over. kNone at sea
+    // and on dry ground.
+    std::vector<uint32_t> spill;
+    // Every texel: the next one along the way to the sea; kNone at the sea.
+    std::vector<uint32_t> down;
+};
+
+// The 8 texels around i (some may repeat, or be i, at the cube's corners).
+void neighbours(const CubeGrid& g, uint32_t i, uint32_t out[8])
+{
+    const uint32_t n = uint32_t(g.n);
+    const uint32_t x = i % n;
+    const uint32_t y = (i / n) % n;
+    if (x > 0 && y > 0 && x + 1 < n && y + 1 < n) {
+        out[0] = i - n - 1;
+        out[1] = i - n;
+        out[2] = i - n + 1;
+        out[3] = i - 1;
+        out[4] = i + 1;
+        out[5] = i + n - 1;
+        out[6] = i + n;
+        out[7] = i + n + 1;
+        return;
+    }
+    const Pos p = g.at(i);
+    int k = 0;
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx)
+            if (dx || dy)
+                out[k++] = uint32_t(g.cell(p.face, int(x) + dx, int(y) + dy));
+}
+
+// Floods heights from every texel under sea, or from the lowest texel if
+// none is. Every texel is reached: the cube's texels are all connected.
+Water flood(const CubeGrid& g, const std::vector<float>& heights, float sea)
+{
+    const size_t cells = heights.size();
+    Water w;
+    w.level.assign(cells, 0.0f);
+    w.spill.assign(cells, kNone);
+    w.down.assign(cells, kNone);
+    std::vector<uint8_t> closed(cells, 0);
+    // Open holds dry texels by height; the pit queue holds texels under
+    // water, which all share the level of the one that reached them, so
+    // they need no sorting (the "improved" Priority-Flood).
+    using Entry = std::pair<float, uint32_t>;
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
+    std::vector<uint32_t> pit;
+    size_t head = 0;
+
+    for (size_t i = 0; i < cells; ++i)
+        if (heights[i] < sea) {
+            closed[i] = 1;
+            w.level[i] = sea;
+            pit.push_back(uint32_t(i));
+        }
+    if (pit.empty()) {
+        const size_t lowest = size_t(std::min_element(heights.begin(), heights.end()) - heights.begin());
+        closed[lowest] = 1;
+        w.level[lowest] = heights[lowest];
+        pit.push_back(uint32_t(lowest));
+    }
+
+    uint32_t around[8];
+    for (;;) {
+        uint32_t c;
+        if (head < pit.size()) {
+            c = pit[head++];
+        } else {
+            if (open.empty())
+                break;
+            pit.clear();
+            head = 0;
+            c = open.top().second;
+            open.pop();
+        }
+        const float level = w.level[c];
+        const bool wet = level > heights[c];
+        neighbours(g, c, around);
+        for (uint32_t nb : around) {
+            if (closed[nb])
+                continue;
+            closed[nb] = 1;
+            w.down[nb] = c;
+            if (heights[nb] < level) {
+                // Under the water around c: the same lake, or a new one
+                // spilling over c.
+                w.level[nb] = level;
+                w.spill[nb] = wet ? w.spill[c] : c;
+                pit.push_back(nb);
+            } else {
+                w.level[nb] = heights[nb];
+                open.push({heights[nb], nb});
+            }
+        }
+    }
+    return w;
+}
+
+// Cuts each lake's outlet down to drain it: the path from its spill texel
+// towards the sea is lowered to the lake's bottom, but never below floor
+// (the ground before any cutting, less the deepest an outlet may be cut).
+// Returns whether anything changed. A lake that only partly drained can
+// be cut again by flooding and breaching again.
+bool breach(const Water& w, const std::vector<float>& floor, std::vector<float>& heights)
+{
+    const size_t cells = heights.size();
+    constexpr float kDry = std::numeric_limits<float>::infinity();
+    std::vector<float> bottom(cells, kDry); // by spill texel
+    for (size_t i = 0; i < cells; ++i)
+        if (w.spill[i] != kNone && w.level[i] > heights[i])
+            bottom[w.spill[i]] = std::fmin(bottom[w.spill[i]], heights[i]);
+    bool changed = false;
+    for (size_t s = 0; s < cells; ++s) {
+        if (bottom[s] == kDry)
+            continue;
+        // Levels only fall towards the sea, so once one is at or under the
+        // target the rest of the way is too.
+        const float target = bottom[s];
+        for (uint32_t p = uint32_t(s); p != kNone && w.level[p] > target; p = w.down[p]) {
+            const float cut = std::fmax(target, floor[p]);
+            if (heights[p] > cut) {
+                heights[p] = cut;
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
 
 // Bilinear height at p and its gradient in metres per texel.
 template <class Grid>
@@ -233,8 +387,12 @@ std::vector<BrushTap> makeBrush(float radiusCells)
     return taps;
 }
 
+// With lakes, a droplet that reaches standing water drops all it carries
+// there (a delta) and stops at sea; in a lake it carries on, clear, from
+// the lake's outlet, as the lake's overflow would.
 template <class Grid>
-void runDroplets(const Grid& g, const mf_erosion_params& p, float* heights, const mf_erosion_maps& maps)
+void runDroplets(const Grid& g, const mf_erosion_params& p, float* heights, const mf_erosion_maps& maps,
+                 const Water* lakes = nullptr)
 {
     const std::vector<BrushTap> brush = makeBrush(p.radius / p.cell_size);
     const float invCell = 1.0f / p.cell_size;
@@ -267,6 +425,29 @@ void runDroplets(const Grid& g, const mf_erosion_params& p, float* heights, cons
         float sediment = 0.0f;
 
         for (uint32_t step = 0; step < p.max_steps; ++step) {
+            if (lakes) {
+                const size_t at = g.cell(pos.face, int(std::floor(pos.x + 0.5f)), int(std::floor(pos.y + 0.5f)));
+                if (lakes->level[at] > heights[at]) {
+                    deposit(pos, sediment);
+                    sediment = 0.0f;
+                    const uint32_t outlet = lakes->spill[at];
+                    if (outlet == kNone)
+                        break; // the sea
+                    // Out over the rim, heading the way the water drains.
+                    pos = g.at(outlet);
+                    dirX = dirY = 0.0f;
+                    const uint32_t next = lakes->down[outlet];
+                    if (next != kNone) {
+                        const Pos q = g.at(next);
+                        if (q.face == pos.face) {
+                            dirX = q.x - pos.x;
+                            dirY = q.y - pos.y;
+                        }
+                    }
+                    speed = p.initial_speed;
+                    continue; // costs a step, so droplets can't loop forever
+                }
+            }
             const Pos old = pos;
             float h0, gx, gy;
             sample(g, heights, old, h0, gx, gy);
@@ -435,10 +616,11 @@ bool isValid(const mf_planet_erosion_params& p)
     mf_thermal_params t = p.thermal;
     d.cell_size = 1.0f; // derived from the planet
     t.cell_size = 1.0f;
-    return p.resolution >= 2 && p.resolution <= 4096 && p.passes >= 1 && isValid(d) && isValid(t);
+    return p.resolution >= 2 && p.resolution <= 4096 && p.passes >= 1 && isValid(d) && isValid(t)
+        && isFinite(p.sea_level) && p.outlet_incision >= 0.0f && isFinite(p.outlet_incision);
 }
 
-std::vector<float> bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosion_params& params)
+PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosion_params& params)
 {
     const uint32_t n = params.resolution;
     const CubeGrid g{int(n)};
@@ -459,21 +641,44 @@ std::vector<float> bakePlanetErosion(const sde::SdePlanet& planet, const mf_plan
     // corners are smaller, but under 1.5x.
     const float cell = planet.radius * 1.57079633f / float(n);
     std::vector<float> heights = before;
+
+    // Outlets are never cut deeper than outlet_incision under the ground
+    // before erosion.
+    std::vector<float> floor;
+    if (params.outlet_incision > 0.0f) {
+        floor = before;
+        for (float& f : floor)
+            f -= params.outlet_incision;
+    }
+    // Floods, cuts outlets and floods again. One cut per round: a lake
+    // whose outlet is cut can still hold smaller lakes behind ridges inside
+    // it, and those are cut in later rounds.
+    auto settle = [&] {
+        Water w = flood(g, heights, params.sea_level);
+        if (!floor.empty() && breach(w, floor, heights))
+            w = flood(g, heights, params.sea_level);
+        return w;
+    };
+
     for (uint32_t pass = 0; pass < params.passes; ++pass) {
+        const Water water = settle();
         mf_erosion_params d = params.droplets;
         d.cell_size = cell;
         d.droplets = params.droplets.droplets / params.passes + (pass < params.droplets.droplets % params.passes);
         d.seed = params.droplets.seed + pass * 7919u;
-        runDroplets(g, d, heights.data(), {nullptr, nullptr, nullptr});
+        runDroplets(g, d, heights.data(), {nullptr, nullptr, nullptr}, &water);
         mf_thermal_params t = params.thermal;
         t.cell_size = cell;
         t.iterations = params.thermal.iterations / params.passes + (pass < params.thermal.iterations % params.passes);
         if (t.iterations > 0)
             runThermal(g, 6, int(n), int(n), t, heights.data(), nullptr);
     }
+    PlanetBake bake;
+    bake.water = settle().level;
     for (size_t i = 0; i < cells; ++i)
         heights[i] -= before[i];
-    return heights;
+    bake.offsets = std::move(heights);
+    return bake;
 }
 
 } // namespace manifold

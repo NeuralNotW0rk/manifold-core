@@ -2089,11 +2089,12 @@ void testPlanetErosion()
         return;
     mf_planet_erosion_view view;
     EXPECT(mf_get_planet_erosion(ctx, &view) == MF_OK);
-    EXPECT(view.resolution == 0 && view.offsets == nullptr);
+    EXPECT(view.resolution == 0 && view.offsets == nullptr && view.water_levels == nullptr);
 
     mf_planet_erosion_params ep;
     mf_default_planet_erosion_params(&ep);
     EXPECT(ep.resolution == 1024 && ep.droplets.droplets == 6u * 1024u * 1024u);
+    EXPECT(ep.sea_level == 12.0f && ep.outlet_incision == 8.0f);
     ep.resolution = 64;
     ep.droplets.droplets = 6 * 64 * 64;
 
@@ -2144,10 +2145,69 @@ void testPlanetErosion()
         EXPECT(std::fabs(r - (planet.radius + eroded[size_t(i)])) < 0.5f);
     }
 
+    // Water: the sea wherever the ground is under sea level, and never
+    // under the ground. Compared at texel centres, where the bilinear
+    // offsets are the texel's own.
+    std::vector<float> texelDirs;
+    for (int f = 0; f < 6; ++f) {
+        const Vec3 normals[6] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        const Vec3 us[6] = {{0, 0, -1}, {0, 0, 1}, {1, 0, 0}, {1, 0, 0}, {1, 0, 0}, {-1, 0, 0}};
+        const Vec3 vs[6] = {{0, 1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}};
+        for (int y = 0; y < 64; ++y)
+            for (int x = 0; x < 64; ++x) {
+                const float s = std::tan(((float(x) + 0.5f) / 32.0f - 1.0f) * 0.785398163f);
+                const float t = std::tan(((float(y) + 0.5f) / 32.0f - 1.0f) * 0.785398163f);
+                texelDirs.insert(texelDirs.end(), {normals[f].x + us[f].x * s + vs[f].x * t,
+                                                   normals[f].y + us[f].y * s + vs[f].y * t,
+                                                   normals[f].z + us[f].z * s + vs[f].z * t});
+            }
+    }
+    std::vector<float> ground(texels);
+    EXPECT(mf_planet_heights(ctx, texelDirs.data(), uint32_t(texels), ground.data()) == MF_OK);
+    EXPECT(view.water_levels != nullptr);
+    std::vector<float> water;
+    if (view.water_levels)
+        water.assign(view.water_levels, view.water_levels + texels);
+    int sea = 0, lake = 0;
+    bool seaWhereLow = true, notUnder = true;
+    for (size_t i = 0; i < water.size(); ++i) {
+        // The ground drawn is clamped to [0, amplitude]; the water isn't.
+        if (ground[i] < ep.sea_level)
+            seaWhereLow = seaWhereLow && water[i] == ep.sea_level;
+        notUnder = notUnder && std::isfinite(water[i]) && water[i] >= ground[i] - 1e-3f;
+        sea += water[i] == ep.sea_level && water[i] > ground[i];
+        lake += water[i] != ep.sea_level && water[i] > ground[i] + 1e-3f;
+    }
+    EXPECT(seaWhereLow);
+    EXPECT(notUnder);
+    EXPECT(sea > int(texels) / 50);
+
+    // Without cutting outlets, more of the planet stands under lakes.
+    mf_context* uncut = nullptr;
+    EXPECT(mf_clone(ctx, &uncut) == MF_OK);
+    if (uncut) {
+        mf_planet_erosion_params keep = ep;
+        keep.outlet_incision = 0.0f;
+        EXPECT(mf_erode_planet(uncut, &keep) == MF_OK);
+        mf_planet_erosion_view uv;
+        EXPECT(mf_get_planet_erosion(uncut, &uv) == MF_OK && uv.water_levels);
+        EXPECT(mf_planet_heights(uncut, texelDirs.data(), uint32_t(texels), ground.data()) == MF_OK);
+        int uncutLake = 0;
+        for (size_t i = 0; uv.water_levels && i < texels; ++i)
+            uncutLake += uv.water_levels[i] != ep.sea_level && uv.water_levels[i] > ground[i] + 1e-3f;
+        EXPECT(uncutLake > lake);
+        // No ground under sea level: it drains somewhere all the same.
+        keep.sea_level = -1.0f;
+        EXPECT(mf_erode_planet(uncut, &keep) == MF_OK);
+        EXPECT(mf_get_planet_erosion(uncut, &uv) == MF_OK && uv.water_levels);
+        mf_destroy(uncut);
+    }
+
     // Deterministic.
     EXPECT(mf_erode_planet(ctx, &ep) == MF_OK);
     EXPECT(mf_get_planet_erosion(ctx, &view) == MF_OK);
     EXPECT(view.offsets && std::memcmp(view.offsets, first.data(), texels * sizeof(float)) == 0);
+    EXPECT(view.water_levels && std::memcmp(view.water_levels, water.data(), texels * sizeof(float)) == 0);
 
     // A clone keeps its own copy.
     mf_context* copy = nullptr;
@@ -2165,10 +2225,22 @@ void testPlanetErosion()
         mf_destroy(copy);
     }
 
-    // Offsets set by hand land exactly where a bake's would.
+    // Offsets set by hand land exactly where a bake's would; water comes
+    // separately.
+    EXPECT(mf_set_planet_water(ctx, 64, water.data()) == MF_ERROR_INVALID_ARGUMENT); // no erosion
     EXPECT(mf_set_planet_erosion(ctx, 64, first.data()) == MF_OK);
     EXPECT(mf_planet_heights(ctx, dirs.data(), count, cloned.data()) == MF_OK);
     EXPECT(cloned == eroded);
+    EXPECT(mf_get_planet_erosion(ctx, &view) == MF_OK && view.water_levels == nullptr);
+    EXPECT(mf_set_planet_water(ctx, 32, water.data()) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_set_planet_water(ctx, 64, water.data()) == MF_OK);
+    EXPECT(mf_get_planet_erosion(ctx, &view) == MF_OK && view.water_levels
+           && std::memcmp(view.water_levels, water.data(), texels * sizeof(float)) == 0);
+    std::vector<float> nanWater = water;
+    nanWater[3] = std::nanf("");
+    EXPECT(mf_set_planet_water(ctx, 64, nanWater.data()) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_set_planet_water(ctx, 64, nullptr) == MF_OK);
+    EXPECT(mf_get_planet_erosion(ctx, &view) == MF_OK && view.water_levels == nullptr);
     std::vector<float> nan = first;
     nan[7] = std::nanf("");
     EXPECT(mf_set_planet_erosion(ctx, 64, nan.data()) == MF_ERROR_INVALID_ARGUMENT);
@@ -2186,6 +2258,12 @@ void testPlanetErosion()
     EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
     bad = ep;
     bad.thermal.rate = 2.0f;
+    EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = ep;
+    bad.outlet_incision = -1.0f;
+    EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = ep;
+    bad.sea_level = std::nanf("");
     EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
     EXPECT(mf_erode_planet(nullptr, &ep) == MF_ERROR_INVALID_ARGUMENT);
     EXPECT(mf_get_planet_erosion(ctx, nullptr) == MF_ERROR_INVALID_ARGUMENT);

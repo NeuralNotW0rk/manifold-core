@@ -25,7 +25,9 @@
 // With --planet, it bakes the whole planet with mf_erode_planet instead,
 // --size texels per cube face edge (one droplet per texel unless
 // --droplets), and writes planet.png: the six faces unfolded, hillshaded
-// above and net change below, to check the seams.
+// above (sea dark blue, lakes cyan) and net change below, to check the
+// seams. --sea M and --incision M set the sea level and how deep lake
+// outlets may be cut (see mf_planet_erosion_params).
 #include "manifold.h"
 
 #include <algorithm>
@@ -176,7 +178,8 @@ bool parseDir(const char* s, V3& out)
 //                                         [-Y]
 // with each face's t pointing up the image (see sdeCubeFace).
 int planetMode(const std::filesystem::path& out, uint32_t n, const mf_erosion_params& ep,
-               const mf_thermal_params& tp, uint32_t passes, uint32_t planetSeed, bool planetSeedSet)
+               const mf_thermal_params& tp, uint32_t passes, uint32_t planetSeed, bool planetSeedSet,
+               const float* seaLevel, const float* incision)
 {
     mf_planet_params pp;
     mf_default_planet_params(&pp);
@@ -186,6 +189,11 @@ int planetMode(const std::filesystem::path& out, uint32_t n, const mf_erosion_pa
     if (mf_create(&pp, &ctx) != MF_OK)
         return 1;
     mf_planet_erosion_params params;
+    mf_default_planet_erosion_params(&params);
+    if (seaLevel)
+        params.sea_level = *seaLevel;
+    if (incision)
+        params.outlet_incision = *incision;
     params.resolution = n;
     params.passes = passes;
     params.droplets = ep;
@@ -231,6 +239,31 @@ int planetMode(const std::filesystem::path& out, uint32_t n, const mf_erosion_pa
     std::vector<float> heights(texels);
     mf_planet_heights(ctx, dirs.data(), uint32_t(texels), heights.data());
 
+    // Where the water stands, against the ground as drawn (clamped).
+    std::vector<float> depth(texels, 0.0f);
+    size_t sea = 0, lake = 0;
+    float deepestLake = 0.0f;
+    if (view.water_levels)
+        for (size_t i = 0; i < texels; ++i) {
+            depth[i] = std::max(view.water_levels[i] - heights[i], 0.0f);
+            if (!(depth[i] > 0.0f))
+                continue;
+            if (view.water_levels[i] == params.sea_level) {
+                ++sea;
+            } else {
+                ++lake;
+                deepestLake = std::max(deepestLake, depth[i]);
+            }
+        }
+    std::vector<float> sorted = heights;
+    std::sort(sorted.begin(), sorted.end());
+    auto pct = [&](double q) { return sorted[std::min(size_t(q * double(texels)), texels - 1)]; };
+    std::printf("heights: 5%% %.1f, 25%% %.1f, 50%% %.1f, 75%% %.1f, 95%% %.1f m\n", pct(0.05), pct(0.25), pct(0.5),
+                pct(0.75), pct(0.95));
+    std::printf("water: sea level %.1f m over %.1f%%, lakes over %.2f%% (deepest %.1f m); outlets cut up to %.1f m\n",
+                params.sea_level, 100.0 * double(sea) / double(texels), 100.0 * double(lake) / double(texels),
+                deepestLake, params.outlet_incision);
+
     const uint32_t w = 4 * n, h = 6 * n;
     std::vector<uint8_t> rgb(size_t(w) * h * 3, 24);
     const int col[6] = {2, 0, 1, 1, 1, 3};
@@ -247,6 +280,15 @@ int planetMode(const std::filesystem::path& out, uint32_t n, const mf_erosion_pa
                 const float sh = hillshade(face, n, x, y, cell);
                 uint8_t* a = &rgb[(size_t(py) * w + px) * 3];
                 a[0] = a[1] = a[2] = uint8_t(sh * 255.0f);
+                const size_t i = (size_t(f) * n + y) * n + x;
+                if (depth[i] > 0.0f) {
+                    // Sea dark blue, lakes cyan, deeper darker.
+                    const bool isSea = view.water_levels[i] == params.sea_level;
+                    const float k = 1.0f / (1.0f + depth[i] * 0.15f);
+                    a[0] = uint8_t((isSea ? 20.0f : 40.0f) * k + sh * 30.0f);
+                    a[1] = uint8_t((isSea ? 60.0f : 170.0f) * k + sh * 30.0f);
+                    a[2] = uint8_t((isSea ? 140.0f : 220.0f) * k + sh * 30.0f);
+                }
                 const float d = view.offsets[(size_t(f) * n + y) * n + x] / scale;
                 uint8_t* b = &rgb[(size_t(py + 3 * n) * w + px) * 3];
                 b[0] = uint8_t(std::clamp(-d, 0.0f, 1.0f) * 255.0f);
@@ -281,6 +323,8 @@ int main(int argc, char** argv)
     mf_default_thermal_params(&tp);
     uint32_t passes = 4;
     bool planet = false;
+    float seaLevel = 0.0f, incision = 0.0f;
+    bool seaSet = false, incisionSet = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -313,6 +357,8 @@ int main(int argc, char** argv)
         else if (a == "--passes") passes = std::max(u(), 1u);
         else if (a == "--thermal") tp.iterations = u();
         else if (a == "--talus") tp.talus = f();
+        else if (a == "--sea") { seaLevel = f(); seaSet = true; }
+        else if (a == "--incision") { incision = f(); incisionSet = true; }
         else {
             std::fprintf(stderr, "unknown option %s\n", a.c_str());
             return 2;
@@ -322,7 +368,8 @@ int main(int argc, char** argv)
     if (planet) {
         if (!dropletsSet)
             ep.droplets = 6u * size * size;
-        return planetMode(out, size, ep, tp, passes, planetSeed, planetSeedSet);
+        return planetMode(out, size, ep, tp, passes, planetSeed, planetSeedSet, seaSet ? &seaLevel : nullptr,
+                          incisionSet ? &incision : nullptr);
     }
     if (size < 2) {
         std::fprintf(stderr, "--size must be at least 2\n");

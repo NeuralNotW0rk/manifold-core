@@ -40,7 +40,8 @@ namespace manifold_godot {
 //
 // With `erosion` on, the planet is eroded (mf_erode_planet) on a worker
 // against a clone, in the editor too; the result replaces the world's
-// erosion when it's done, and the shader reads it from a texture array.
+// erosion when it's done, and the shader reads it from a texture array, with
+// the bake's sea and lakes from another.
 // Changing an erosion setting bakes again, and each bake that lands emits
 // erosion_baked. Bakes aren't saved.
 class ManifoldWorld : public godot::Node3D {
@@ -142,6 +143,11 @@ public:
     // mf_thermal_params.talus: the steepest slope that holds, m/m.
     void set_erosion_talus(float talus);
     float get_erosion_talus() const { return erosion_talus_; }
+    // mf_planet_erosion_params.sea_level and outlet_incision, metres.
+    void set_erosion_sea_level(float metres);
+    float get_erosion_sea_level() const { return erosion_sea_level_; }
+    void set_erosion_outlet_incision(float metres);
+    float get_erosion_outlet_incision() const { return erosion_outlet_incision_; }
     bool is_eroding() const { return erosion_task_ >= 0; }
     float get_last_erosion_ms() const { return last_erosion_ms_; }
 
@@ -175,13 +181,14 @@ private:
         mf_planet_erosion_params params{};
         bool ok = false;
         float ms = 0.0f;
+        std::vector<float> water; // as drawn (water_for_drawing); empty for none
         ~ErosionJob() { mf_destroy(context); }
     };
     void schedule_erosion();
     void run_erosion_job(); // WorkerThreadPool entry point
     void finish_erosion();  // deferred to the main thread when the job ends
     void collect_erosion(bool wait);
-    void upload_erosion();
+    void upload_erosion(const std::vector<float>& water);
 
     void apply_fractal(bool clear_carves);
     void on_fractal_changed(); // coalesces edits into one apply per frame
@@ -227,11 +234,14 @@ private:
     float erosion_droplets_ = 1.0f;
     int erosion_seed_ = 1;
     float erosion_talus_ = 0.7f;
+    float erosion_sea_level_ = 12.0f;
+    float erosion_outlet_incision_ = 8.0f;
     bool erosion_pending_ = false; // settings changed while a bake ran
     std::unique_ptr<ErosionJob> erosion_job_;
     int64_t erosion_task_ = -1;
     float last_erosion_ms_ = 0.0f;
     godot::Ref<godot::Texture2DArray> erosion_texture_;
+    godot::Ref<godot::Texture2DArray> water_texture_;
 };
 
 } // namespace manifold_godot

@@ -36,6 +36,18 @@ uniform int planet_erosion_size = 0;
 #define SDE_PLANET_EROSION_LOAD(planet, f, x, y) texelFetch(planet_erosion, ivec3(x, y, int(f)), 0).r
 #include "res://shared/sde_terrain.gdshaderinc"
 
+// The bake's sea and lakes: a layer of water levels per cube face, metres
+// above planet_radius, flat one texel past each shore and far under the
+// ground elsewhere (ManifoldWorld's water_for_drawing); size 0 means none.
+// Where the ground is under the level, the pixel is the water's surface,
+// the ground below fading to water_color over water_clarity metres of water.
+uniform highp sampler2DArray planet_water : filter_nearest, repeat_disable;
+uniform int planet_water_size = 0;
+uniform vec3 water_color : source_color = vec3(0.02, 0.07, 0.09);
+uniform float water_clarity = 2.5;
+uniform float water_roughness = 0.04;
+uniform float water_shininess = 600.0;
+
 uniform vec3 planet_center;
 uniform float planet_radius;
 uniform float planet_amplitude;
@@ -174,6 +186,7 @@ varying vec3 hit_world;
 varying vec3 hit_normal;
 varying float hit_t;
 varying float hit_detail;
+varying float hit_water; // how much of the pixel is water's surface, for its glint
 
 struct SdeCarveGrid
 {
@@ -885,6 +898,25 @@ void vertex()
 }
 #endif
 
+// The water level over unit direction dir, bilinear between texel centres
+// as sdePlanetErosion reads the offsets.
+float water_level(vec3 dir)
+{
+    uint n = uint(planet_water_size);
+    vec3 c = sdeCubeFace(dir);
+    int face = int(c.x);
+    float last = float(n - 1u);
+    float x = clamp(sdeCubeTexel(c.y, n), 0.0, last);
+    float y = clamp(sdeCubeTexel(c.z, n), 0.0, last);
+    float fx = min(floor(x), last - 1.0);
+    float fy = min(floor(y), last - 1.0);
+    ivec3 i = ivec3(int(fx), int(fy), face);
+    float a = mix(texelFetch(planet_water, i, 0).r, texelFetch(planet_water, i + ivec3(1, 0, 0), 0).r, x - fx);
+    float b = mix(texelFetch(planet_water, i + ivec3(0, 1, 0), 0).r, texelFetch(planet_water, i + ivec3(1, 1, 0), 0).r,
+                  x - fx);
+    return mix(a, b, y - fy);
+}
+
 void fragment()
 {
     vec3 ro = CAMERA_POSITION_WORLD;
@@ -1030,6 +1062,35 @@ void fragment()
         bumped = n;
     }
 
+    // The planet's own ground under the water: the ray met the water's
+    // surface first (taken as a sphere at the local level) and passed
+    // through it to here. The water was baked for the planet alone, so
+    // other ground under its level (a fractal's, a cave's floor) stays dry,
+    // and so does everything seen from under the surface for now.
+    hit_water = 0.0;
+    if (planet_water_size > 0 && material_view == 0) {
+        vec3 rel = p - planet_center;
+        vec3 dir = normalize(rel);
+        float height = length(rel) - planet_radius;
+        float level = water_level(dir);
+        vec3 oc = ro - planet_center;
+        float c = dot(oc, oc) - (planet_radius + level) * (planet_radius + level);
+        if (level > height && c > 0.0
+            && abs(height - sdePlanetHeight(world_planet(), dir)) < max(0.5, 0.004 * t)) {
+            float b = dot(oc, rd);
+            float enter = clamp(-b - sqrt(max(b * b - c, 0.0)), 0.0, t);
+            float seen = exp(-(t - enter) / max(water_clarity, 0.01));
+            albedo = mix(water_color, albedo, seen);
+            roughness = mix(water_roughness, roughness, seen);
+            occlusion = mix(1.0, occlusion, seen);
+            t = enter;
+            p = ro + rd * t;
+            n = normalize(p - planet_center);
+            bumped = normalize(mix(n, bumped, seen * seen));
+            hit_water = 1.0 - seen;
+        }
+    }
+
     ALBEDO = albedo;
     ROUGHNESS = roughness;
     AO = near * enclosed * occlusion;
@@ -1075,4 +1136,12 @@ void light()
         shadow = mix(1.0, sde_sun(start, dir, hit_detail, shadow_softness), sun_shadows);
     }
     DIFFUSE_LIGHT += clamp(dot(NORMAL, LIGHT), 0.0, 1.0) * ATTENUATION * shadow * LIGHT_COLOR / PI;
+    // The sun's glint off water (normalised Blinn-Phong, Schlick's Fresnel).
+    if (hit_water > 0.0) {
+        vec3 h = normalize(LIGHT + VIEW);
+        float fresnel = 0.02 + 0.98 * pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 5.0);
+        float spec = pow(max(dot(NORMAL, h), 0.0), water_shininess) * (water_shininess + 8.0) / (8.0 * PI);
+        SPECULAR_LIGHT += spec * fresnel * hit_water * clamp(dot(NORMAL, LIGHT), 0.0, 1.0) * ATTENUATION * shadow
+            * LIGHT_COLOR;
+    }
 }
