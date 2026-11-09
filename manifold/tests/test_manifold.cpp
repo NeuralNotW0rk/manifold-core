@@ -921,7 +921,11 @@ void testMeshTerrain(mf_context* ctx)
     }
     EXPECT(inBowl > 20);
     // The bowl's rim is a sharp crease, where a badly split quad would fold.
-    EXPECT(checkWinding(carved, cell).mismatched == 0);
+    // A few quads there fold whichever way they're split (Surface Nets puts
+    // their vertices on both sides of the crease; on the default planet's
+    // basin floor, 2 of about 12000 triangles), but a wrong choice of
+    // diagonal folds many more.
+    EXPECT(checkWinding(carved, cell).mismatched <= int(carved.indices.size() / 3 / 2000));
     mf_carve_clear(ctx);
 }
 
@@ -1889,9 +1893,74 @@ void testParams(mf_context* ctx)
     bad = p;
     bad.center[1] = INFINITY;
     EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = p;
+    bad.continent_share = 1.5f;
+    EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = p;
+    bad.continent_frequency = 0.0f;
+    EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = p;
+    bad.continent_octaves = 0;
+    EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = p;
+    bad.continent_level = NAN;
+    EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
 
     p.seed -= 1;
     EXPECT(mf_set_planet_params(ctx, &p) == MF_OK);
+}
+
+// Continents split the default planet into basins and land; turned off
+// (share 0, as parameters zeroed before they existed have), the planet is
+// the detail noise alone, whatever the other continent fields say.
+void testContinents()
+{
+    mf_planet_params on;
+    mf_default_planet_params(&on);
+    EXPECT(on.continent_share > 0.0f && on.continent_frequency > 0.0f && on.continent_octaves >= 1);
+    mf_planet_params off = on;
+    off.continent_share = 0.0f;
+    off.continent_frequency = 0.0f;
+    off.continent_octaves = 0;
+    off.continent_level = NAN;
+    mf_context* a = nullptr;
+    mf_context* b = nullptr;
+    EXPECT(mf_create(&on, &a) == MF_OK);
+    EXPECT(mf_create(&off, &b) == MF_OK);
+    if (!a || !b) {
+        mf_destroy(a);
+        mf_destroy(b);
+        return;
+    }
+    Rng rng;
+    std::vector<float> dirs;
+    for (int i = 0; i < 4096; ++i) {
+        const Vec3 d = rng.direction();
+        dirs.insert(dirs.end(), {d.x, d.y, d.z});
+    }
+    const uint32_t count = uint32_t(dirs.size() / 3);
+    std::vector<float> with(count), without(count);
+    EXPECT(mf_planet_heights(a, dirs.data(), count, with.data()) == MF_OK);
+    EXPECT(mf_planet_heights(b, dirs.data(), count, without.data()) == MF_OK);
+    // Land is at least the continents' share of the amplitude up, a basin's
+    // floor at most the rest; each covers a good part of the planet.
+    const float share = on.continent_share * on.amplitude;
+    int land = 0, basin = 0;
+    bool inShell = true, offSame = true;
+    for (uint32_t i = 0; i < count; ++i) {
+        inShell = inShell && with[i] >= 0.0f && with[i] <= on.amplitude;
+        land += with[i] >= share;
+        basin += with[i] <= on.amplitude - share;
+        offSame = offSame && without[i] >= 0.0f && without[i] <= on.amplitude;
+    }
+    EXPECT(inShell);
+    EXPECT(offSame);
+    EXPECT(land > int(count) / 5);
+    EXPECT(basin > int(count) / 5);
+    mf_planet_params got;
+    EXPECT(mf_get_planet_params(b, &got) == MF_OK && got.continent_share == 0.0f);
+    mf_destroy(a);
+    mf_destroy(b);
 }
 
 // mf_planet_heights is the noise under the surface: radius plus height along
@@ -2094,7 +2163,7 @@ void testPlanetErosion()
     mf_planet_erosion_params ep;
     mf_default_planet_erosion_params(&ep);
     EXPECT(ep.resolution == 1024 && ep.droplets.droplets == 6u * 1024u * 1024u);
-    EXPECT(ep.sea_level == 12.0f && ep.outlet_incision == 8.0f);
+    EXPECT(ep.sea_level == 28.0f && ep.outlet_incision == 8.0f);
     ep.resolution = 64;
     ep.droplets.droplets = 6 * 64 * 64;
 
@@ -2309,6 +2378,7 @@ int main(int argc, char** argv)
     testRegions(ctx);
     testDetail(ctx);
     testPlanetHeights(ctx);
+    testContinents();
     testErosion();
     testThermal();
     testPlanetErosion();

@@ -34,6 +34,10 @@ struct FrameConstants {
     float frequency;
     uint32_t octaves;
     uint32_t seed;
+    float continentFrequency;
+    float continentShare;
+    uint32_t continentOctaves;
+    float continentLevel;
 
     // SdeFractal (manifold/shared/sde_fractal.h); fractalStepCount 0 draws the planet.
     uint64_t fractalSteps; // VkDeviceAddress of SdeFractalStep[fractalStepCount]
@@ -63,6 +67,6 @@ static_assert(offsetof(FrameConstants, carveCells) == 64, "FrameConstants layout
 static_assert(offsetof(FrameConstants, addMin) == 80, "FrameConstants layout must match raymarch.slang");
 static_assert(offsetof(FrameConstants, addMax) == 96, "FrameConstants layout must match raymarch.slang");
 static_assert(offsetof(FrameConstants, planetCenter) == 128, "FrameConstants layout must match raymarch.slang");
-static_assert(offsetof(FrameConstants, fractalSteps) == 160, "FrameConstants layout must match raymarch.slang");
-static_assert(offsetof(FrameConstants, fractalCenter) == 176, "FrameConstants layout must match raymarch.slang");
-static_assert(sizeof(FrameConstants) == 256, "FrameConstants layout must match raymarch.slang");
+static_assert(offsetof(FrameConstants, fractalSteps) == 176, "FrameConstants layout must match raymarch.slang");
+static_assert(offsetof(FrameConstants, fractalCenter) == 192, "FrameConstants layout must match raymarch.slang");
+static_assert(sizeof(FrameConstants) == 272, "FrameConstants layout must match raymarch.slang");

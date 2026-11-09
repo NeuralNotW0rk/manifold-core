@@ -234,7 +234,7 @@ private:
     float erosion_droplets_ = 1.0f;
     int erosion_seed_ = 1;
     float erosion_talus_ = 0.7f;
-    float erosion_sea_level_ = 12.0f;
+    float erosion_sea_level_ = 28.0f;
     float erosion_outlet_incision_ = 8.0f;
     bool erosion_pending_ = false; // settings changed while a bake ran
     std::unique_ptr<ErosionJob> erosion_job_;

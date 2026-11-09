@@ -220,6 +220,10 @@ void ManifoldWorld::update_raymarch_material()
     m.set_shader_parameter("planet_frequency", planet.frequency);
     m.set_shader_parameter("planet_octaves", static_cast<int64_t>(planet.octaves));
     m.set_shader_parameter("planet_seed", static_cast<int64_t>(planet.seed));
+    m.set_shader_parameter("planet_continent_frequency", planet.continent_frequency);
+    m.set_shader_parameter("planet_continent_share", planet.continent_share);
+    m.set_shader_parameter("planet_continent_octaves", static_cast<int64_t>(planet.continent_octaves));
+    m.set_shader_parameter("planet_continent_level", planet.continent_level);
 
     mf_carve_grid grid{};
     mf_get_carve_grid(context_, &grid);

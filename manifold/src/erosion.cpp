@@ -433,16 +433,16 @@ void runDroplets(const Grid& g, const mf_erosion_params& p, float* heights, cons
                     const uint32_t outlet = lakes->spill[at];
                     if (outlet == kNone)
                         break; // the sea
-                    // Out over the rim, heading the way the water drains.
-                    pos = g.at(outlet);
+                    // Out over the rim, just past it on the far side (from
+                    // the rim itself the slope leads back into the lake),
+                    // heading the way the water drains.
+                    const uint32_t past = lakes->down[outlet] != kNone ? lakes->down[outlet] : outlet;
+                    const Pos rim = g.at(outlet);
+                    pos = g.at(past);
                     dirX = dirY = 0.0f;
-                    const uint32_t next = lakes->down[outlet];
-                    if (next != kNone) {
-                        const Pos q = g.at(next);
-                        if (q.face == pos.face) {
-                            dirX = q.x - pos.x;
-                            dirY = q.y - pos.y;
-                        }
+                    if (rim.face == pos.face) {
+                        dirX = pos.x - rim.x;
+                        dirY = pos.y - rim.y;
                     }
                     speed = p.initial_speed;
                     continue; // costs a step, so droplets can't loop forever
@@ -476,6 +476,15 @@ void runDroplets(const Grid& g, const mf_erosion_params& p, float* heights, cons
 
             float h1, unusedX, unusedY;
             sample(g, heights, pos, h1, unusedX, unusedY);
+            if (lakes) {
+                // Into standing water, a droplet falls only to its surface:
+                // the lake or sea is the base level the stream can't cut
+                // below (else a lake's busy outlet is dug out without end,
+                // as the levels hold still all pass).
+                const size_t into = g.cell(pos.face, int(std::floor(pos.x + 0.5f)), int(std::floor(pos.y + 0.5f)));
+                if (lakes->level[into] > heights[into])
+                    h1 = std::fmax(h1, lakes->level[into]);
+            }
             const float drop_m = h0 - h1; // metres fallen this step; negative going uphill
 
             const float slope = std::fmax(drop_m * invCell, p.min_slope);

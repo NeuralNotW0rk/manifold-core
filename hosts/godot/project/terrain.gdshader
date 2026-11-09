@@ -54,6 +54,10 @@ uniform float planet_amplitude;
 uniform float planet_frequency;
 uniform int planet_octaves;
 uniform int planet_seed;
+uniform float planet_continent_frequency;
+uniform float planet_continent_share;
+uniform int planet_continent_octaves;
+uniform float planet_continent_level;
 
 // The carve grid (mf_get_carve_grid) as float textures: cells hold
 // (offset, count), carves hold (center, radius) with the radius negated for
@@ -279,7 +283,8 @@ uniform int region_levels = 0;
 SdePlanet world_planet()
 {
     return SdePlanet(planet_center, planet_radius, planet_amplitude, planet_frequency, uint(planet_octaves),
-                     uint(planet_seed));
+                     uint(planet_seed), planet_continent_frequency, planet_continent_share,
+                     uint(planet_continent_octaves), planet_continent_level);
 }
 
 SdeFractal world_fractal()
