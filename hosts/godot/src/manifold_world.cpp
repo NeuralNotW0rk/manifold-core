@@ -261,7 +261,8 @@ godot::Ref<ManifoldFractal> planet_mandelbox(float planet_radius)
 
 ManifoldWorld::ManifoldWorld()
 {
-    if (mf_create(nullptr, &context_) != MF_OK)
+    mf_default_planet_params(&planet_);
+    if (mf_create(&planet_, &context_) != MF_OK)
         godot::UtilityFunctions::push_error("ManifoldWorld: mf_create failed");
 }
 
@@ -332,10 +333,6 @@ void ManifoldWorld::update_raymarch_material()
     m.set_shader_parameter("planet_frequency", planet.frequency);
     m.set_shader_parameter("planet_octaves", static_cast<int64_t>(planet.octaves));
     m.set_shader_parameter("planet_seed", static_cast<int64_t>(planet.seed));
-    m.set_shader_parameter("planet_continent_frequency", planet.continent_frequency);
-    m.set_shader_parameter("planet_continent_share", planet.continent_share);
-    m.set_shader_parameter("planet_continent_octaves", static_cast<int64_t>(planet.continent_octaves));
-    m.set_shader_parameter("planet_continent_level", planet.continent_level);
 
     mf_carve_grid grid{};
     mf_get_carve_grid(context_, &grid);
@@ -982,6 +979,60 @@ void ManifoldWorld::set_erosion_river_depth(float metres)
         schedule_erosion();
 }
 
+void ManifoldWorld::apply_planet()
+{
+    if (!context_)
+        return;
+    collect_finished_job(true); // its clone has the old planet
+    if (mf_set_planet_params(context_, &planet_) != MF_OK) {
+        godot::UtilityFunctions::push_warning("ManifoldWorld: Manifold rejected the planet parameters (see "
+                                              "mf_planet_params in manifold.h), so the planet is unchanged.");
+        mf_get_planet_params(context_, &planet_);
+        notify_property_list_changed();
+        return;
+    }
+    // New parameters drop the erosion; a bake still running has the old
+    // planet, so schedule_erosion has it dropped and bakes again.
+    upload_erosion({});
+    ++world_version_;
+    dirty_ = true;
+    has_mesh_ = false;
+    if (is_node_ready())
+        update_raymarch_material();
+    if (erosion_)
+        schedule_erosion();
+}
+
+void ManifoldWorld::set_planet_radius(float v)
+{
+    planet_.radius = std::fmax(v, 1.0f);
+    apply_planet();
+}
+
+void ManifoldWorld::set_planet_amplitude(float v)
+{
+    planet_.amplitude = std::fmax(v, 0.0f);
+    apply_planet();
+}
+
+void ManifoldWorld::set_planet_frequency(float v)
+{
+    planet_.frequency = std::fmax(v, 1.0e-6f);
+    apply_planet();
+}
+
+void ManifoldWorld::set_planet_octaves(int v)
+{
+    planet_.octaves = uint32_t(std::clamp(v, 1, 16));
+    apply_planet();
+}
+
+void ManifoldWorld::set_planet_seed(int v)
+{
+    planet_.seed = uint32_t(v);
+    apply_planet();
+}
+
 void ManifoldWorld::set_erosion(bool enabled)
 {
     erosion_ = enabled;
@@ -1119,6 +1170,27 @@ void ManifoldWorld::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_erosion_river_depth"), &ManifoldWorld::get_erosion_river_depth);
     ClassDB::bind_method(D_METHOD("is_eroding"), &ManifoldWorld::is_eroding);
     ClassDB::bind_method(D_METHOD("get_last_erosion_ms"), &ManifoldWorld::get_last_erosion_ms);
+    ClassDB::bind_method(D_METHOD("set_planet_radius", "value"), &ManifoldWorld::set_planet_radius);
+    ClassDB::bind_method(D_METHOD("get_planet_radius"), &ManifoldWorld::get_planet_radius);
+    ClassDB::bind_method(D_METHOD("set_planet_amplitude", "value"), &ManifoldWorld::set_planet_amplitude);
+    ClassDB::bind_method(D_METHOD("get_planet_amplitude"), &ManifoldWorld::get_planet_amplitude);
+    ClassDB::bind_method(D_METHOD("set_planet_frequency", "value"), &ManifoldWorld::set_planet_frequency);
+    ClassDB::bind_method(D_METHOD("get_planet_frequency"), &ManifoldWorld::get_planet_frequency);
+    ClassDB::bind_method(D_METHOD("set_planet_octaves", "value"), &ManifoldWorld::set_planet_octaves);
+    ClassDB::bind_method(D_METHOD("get_planet_octaves"), &ManifoldWorld::get_planet_octaves);
+    ClassDB::bind_method(D_METHOD("set_planet_seed", "value"), &ManifoldWorld::set_planet_seed);
+    ClassDB::bind_method(D_METHOD("get_planet_seed"), &ManifoldWorld::get_planet_seed);
+    ADD_GROUP("Planet", "planet_");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "planet_radius", godot::PROPERTY_HINT_RANGE, "100,50000,10,or_greater,suffix:m"),
+                 "set_planet_radius", "get_planet_radius");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "planet_amplitude", godot::PROPERTY_HINT_RANGE, "0,5000,1,or_greater,suffix:m"),
+                 "set_planet_amplitude", "get_planet_amplitude");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "planet_frequency", godot::PROPERTY_HINT_RANGE, "0.0001,0.05,0.0001,or_greater,suffix:/m"),
+                 "set_planet_frequency", "get_planet_frequency");
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "planet_octaves", godot::PROPERTY_HINT_RANGE, "1,16,1"),
+                 "set_planet_octaves", "get_planet_octaves");
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "planet_seed"), "set_planet_seed", "get_planet_seed");
+
     // The ground moved: anything standing on it may now be inside it.
     ADD_SIGNAL(godot::MethodInfo("erosion_baked"));
     ADD_GROUP("Erosion", "erosion");

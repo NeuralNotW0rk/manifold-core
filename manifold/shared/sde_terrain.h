@@ -25,7 +25,7 @@
 SDE_CONST float kSdeStepScale = 0.35f;
 
 // A sphere displaced outward by fractal noise. Field order mirrors
-// mf_planet_params in manifold.h. 48 bytes, a multiple of 16, so std430 and
+// mf_planet_params in manifold.h. 32 bytes, a multiple of 16, so std430 and
 // scalar layouts agree on where whatever follows it starts.
 struct SdePlanet
 {
@@ -35,12 +35,6 @@ struct SdePlanet
     float frequency; // features per metre in the first octave
     uint octaves;
     uint seed;
-    // Continents: a low-frequency noise that splits the planet into land
-    // and ocean basins (see sdePlanetHeight).
-    float continentFrequency; // features per metre in the first octave
-    float continentShare;     // [0, 1]: share of amplitude it decides; 0 turns it off
-    uint continentOctaves;
-    float continentLevel;     // its noise value at the coast; higher drowns more
 #ifdef SDE_PLANET_EROSION_FIELDS
     SDE_PLANET_EROSION_FIELDS
 #endif
@@ -160,10 +154,6 @@ SDE_FN float sdePlanetErosion(SdePlanet planet, float3 dir)
 }
 #endif
 
-// Half the width of the coast, in continent noise: where the noise is
-// within it of continentLevel, the ground climbs from basin to land.
-SDE_CONST float kSdeCoast = 0.1f;
-
 // Fractal value noise in about [0, 1] (octaves halving in weight and
 // doubling in frequency), first octave at freq per metre.
 SDE_FN float sdeFbm(float3 q, float freq, uint octaves, uint seed)
@@ -183,26 +173,13 @@ SDE_FN float sdeFbm(float3 q, float freq, uint octaves, uint seed)
 
 // Terrain height above planet.radius for a unit direction from the center,
 // in [0, amplitude]. Noise is sampled on the base sphere, so frequency is per
-// metre of ground rather than per radian.
-//
-// The detail noise, squared to flatten valleys and sharpen peaks, sets the
-// height; with continents, it sets only (1 - continentShare) of it, and the
-// rest is the continent's: none in a basin, all of it on land, a smooth
-// climb across the coast. The sea that fills the basins is erosion's
-// (mf_planet_erosion_params.sea_level).
+// metre of ground rather than per radian. Squaring the noise flattens
+// valleys and sharpens peaks.
 SDE_FN float sdePlanetHeight(SdePlanet planet, float3 dir)
 {
     float3 q = dir * planet.radius;
     float n = sdeFbm(q, planet.frequency, planet.octaves, planet.seed);
-    float shape = n * n;
-    if (planet.continentShare > 0.0f)
-    {
-        float c = sdeFbm(q, planet.continentFrequency, planet.continentOctaves, planet.seed ^ 0x5bd1e995u);
-        float t = clamp((c - planet.continentLevel + kSdeCoast) * (0.5f / kSdeCoast), 0.0f, 1.0f);
-        float land = t * t * (3.0f - 2.0f * t);
-        shape = lerp(shape, land, planet.continentShare);
-    }
-    float h = planet.amplitude * shape;
+    float h = planet.amplitude * n * n;
 #ifdef SDE_PLANET_EROSION
     // Clamped so the terrain stays in the shell sdePlanet's bounds assume.
     h = clamp(h + sdePlanetErosion(planet, dir), 0.0f, planet.amplitude);

@@ -27,7 +27,9 @@ extends CharacterBody3D
 ## `--erosion` bakes the planet's erosion at startup (ManifoldWorld.erosion;
 ## `--erosion-resolution N` sets its texels per face, `--erosion-talus T`
 ## its talus, and `--erosion-set NAME=X` any erosion_NAME, as
-## `--erosion-set stream_power=0`). `--screenshot PATH` saves a PNG of the view once any bake has
+## `--erosion-set stream_power=0`). `--set NAME=VALUE` sets any ManifoldWorld
+## property, as `--set erosion=false` or `--set planet_amplitude=400.0`.
+## `--screenshot PATH` saves a PNG of the view once any bake has
 ## landed and the world has settled, then quits.
 
 @export var world_path: NodePath
@@ -60,6 +62,11 @@ func _ready() -> void:
 	var world_arg := args.find("--world")
 	if world_arg >= 0 and world_arg + 1 < args.size():
 		world.world = int(args[world_arg + 1])
+	for i in args.size() - 1:
+		if args[i] == "--set":
+			var pair: PackedStringArray = args[i + 1].split("=")
+			if pair.size() == 2:
+				world.set(pair[0], str_to_var(pair[1]))
 	if "--erosion" in args:
 		var res_arg := args.find("--erosion-resolution")
 		if res_arg >= 0 and res_arg + 1 < args.size():

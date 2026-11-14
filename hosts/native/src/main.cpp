@@ -107,10 +107,6 @@ FrameConstants buildFrameConstants(const Camera& cam, const mf_planet_params& pl
     fc.frequency = planet.frequency;
     fc.octaves = planet.octaves;
     fc.seed = planet.seed;
-    fc.continentFrequency = planet.continent_frequency;
-    fc.continentShare = planet.continent_share;
-    fc.continentOctaves = planet.continent_octaves;
-    fc.continentLevel = planet.continent_level;
     return fc;
 }
 

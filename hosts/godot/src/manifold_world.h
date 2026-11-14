@@ -138,6 +138,20 @@ public:
     void set_raymarch_material(const godot::Ref<godot::ShaderMaterial>& material);
     godot::Ref<godot::ShaderMaterial> get_raymarch_material() const { return raymarch_material_; }
 
+    // The planet's terrain (mf_planet_params; centre stays at the origin).
+    // Changing any of it rebuilds the world: carves stay, erosion bakes
+    // again if it's on.
+    void set_planet_radius(float v);
+    float get_planet_radius() const { return planet_.radius; }
+    void set_planet_amplitude(float v);
+    float get_planet_amplitude() const { return planet_.amplitude; }
+    void set_planet_frequency(float v);
+    float get_planet_frequency() const { return planet_.frequency; }
+    void set_planet_octaves(int v);
+    int get_planet_octaves() const { return static_cast<int>(planet_.octaves); }
+    void set_planet_seed(int v);
+    int get_planet_seed() const { return static_cast<int>(planet_.seed); }
+
     void set_erosion(bool enabled);
     bool get_erosion() const { return erosion_; }
     // Texels along each cube face edge.
@@ -204,6 +218,7 @@ private:
     void finish_erosion();  // deferred to the main thread when the job ends
     void collect_erosion(bool wait);
     void upload_erosion(const WaterDrawing& water);
+    void apply_planet(); // hands planet_ to Manifold and redraws
 
     void apply_fractal(bool clear_carves);
     void on_fractal_changed(); // coalesces edits into one apply per frame
@@ -249,7 +264,8 @@ private:
     float erosion_droplets_ = 1.0f;
     int erosion_seed_ = 1;
     float erosion_talus_ = 0.7f;
-    float erosion_sea_level_ = 28.0f;
+    mf_planet_params planet_{}; // set from mf_default_planet_params
+    float erosion_sea_level_ = 40.0f;
     float erosion_outlet_incision_ = 8.0f;
     float erosion_stream_power_ = 1.0f;
     float erosion_river_area_ = 250000.0f;

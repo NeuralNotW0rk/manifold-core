@@ -70,9 +70,15 @@ bool surfacePoint(const mf_context* ctx, Vec3 up, Vec3& out)
     const Vec3 origin = center + up * (planet.radius + planet.amplitude + 100.0f);
     const Vec3 down = up * -1.0f;
     float t = 0.0f;
-    if (!mf_raycast(ctx, &origin.x, &down.x, 1000.0f, &t))
+    if (!mf_raycast(ctx, &origin.x, &down.x, planet.amplitude + 200.0f, &t))
         return false;
-    out = origin + down * t;
+    // The hit threshold grows with distance (sdeHitThreshold): from over
+    // tall peaks it's a metre or more out, so cast again from close by.
+    const Vec3 near = origin + down * (t - 20.0f);
+    float u = 0.0f;
+    if (!mf_raycast(ctx, &near.x, &down.x, 40.0f, &u))
+        return false;
+    out = near + down * u;
     return true;
 }
 
@@ -83,7 +89,11 @@ void testSurface(const mf_context* ctx)
         const Vec3 up = rng.direction();
         Vec3 p;
         EXPECT(surfacePoint(ctx, up, p));
-        EXPECT(std::fabs(sde(ctx, p)) < 0.1f);
+        // Within the raycast's hit threshold, which grows with distance
+        // (sdeHitThreshold); surfacePoint casts from 100 m over the peaks.
+        mf_planet_params planet;
+        mf_get_planet_params(ctx, &planet);
+        EXPECT(std::fabs(sde(ctx, p)) < 0.1f + 0.0004f * (planet.amplitude + 100.0f));
         EXPECT(sde(ctx, p + up * 5.0f) > 0.0f);
         EXPECT(sde(ctx, p + up * -5.0f) < 0.0f);
     }
@@ -384,10 +394,16 @@ void testCarveOps(mf_context* ctx)
         mf_mesh* mesh = nullptr;
         mf_mesh_data data{};
         EXPECT(mf_mesh_region(ctx, &params, &mesh) == MF_OK && mf_mesh_get(mesh, &data) == MF_OK);
+        // Over the mound only: on steep ground the hillside in the box can
+        // rise higher than the mound's top.
         float highest = -1e9f;
         for (uint32_t i = 0; i < data.vertex_count; ++i) {
             const Vec3 p{data.positions[3 * i], data.positions[3 * i + 1], data.positions[3 * i + 2]};
-            highest = std::max(highest, dot(p + ground * -1.0f, up));
+            const Vec3 rel = p + ground * -1.0f;
+            const float h = dot(rel, up);
+            const Vec3 across = rel + up * -h;
+            if (dot(across, across) < 1.5f * 1.5f)
+                highest = std::max(highest, h);
         }
         EXPECT(highest > 3.5f && highest < 4.1f);
         mf_mesh_destroy(mesh);
@@ -507,7 +523,8 @@ void testClassifyBox(mf_context* ctx)
 
     // Useful: these must be decided, not left as "maybe".
     EXPECT(classify(ctx, center, 1000.0f) == MF_BOX_SOLID); // core, despite the carves
-    EXPECT(classify(ctx, center + Vec3{0.0f, planet.radius + 1500.0f, 0.0f}, 500.0f) == MF_BOX_EMPTY); // space
+    EXPECT(classify(ctx, center + Vec3{0.0f, planet.radius + planet.amplitude + 1000.0f, 0.0f}, 500.0f)
+           == MF_BOX_EMPTY); // space
     EXPECT(classify(ctx, voidCenter, 10.0f) == MF_BOX_EMPTY); // inside the buried void
     EXPECT(classify(ctx, site, 2.0f) == MF_BOX_SURFACE);
 
@@ -922,8 +939,8 @@ void testMeshTerrain(mf_context* ctx)
     EXPECT(inBowl > 20);
     // The bowl's rim is a sharp crease, where a badly split quad would fold.
     // A few quads there fold whichever way they're split (Surface Nets puts
-    // their vertices on both sides of the crease; on the default planet's
-    // basin floor, 2 of about 12000 triangles), but a wrong choice of
+    // their vertices on both sides of the crease; on some ground, 2 of
+    // about 12000 triangles), but a wrong choice of
     // diagonal folds many more.
     EXPECT(checkWinding(carved, cell).mismatched <= int(carved.indices.size() / 3 / 2000));
     mf_carve_clear(ctx);
@@ -1832,8 +1849,11 @@ void testRegions(mf_context* ctx)
 {
     mf_planet_params planet;
     mf_get_planet_params(ctx, &planet);
+    // The planet the region checks' counts were tuned on: 2.5 km, 90 m of
+    // hills (their plateau and boxes sit just over its peaks).
     mf_planet_params small = planet;
     small.radius = 2500.0f;
+    small.amplitude = 90.0f;
     EXPECT(mf_set_planet_params(ctx, &small) == MF_OK);
     testRegionsOn(ctx);
     EXPECT(mf_set_planet_params(ctx, &planet) == MF_OK);
@@ -1893,74 +1913,9 @@ void testParams(mf_context* ctx)
     bad = p;
     bad.center[1] = INFINITY;
     EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
-    bad = p;
-    bad.continent_share = 1.5f;
-    EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
-    bad = p;
-    bad.continent_frequency = 0.0f;
-    EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
-    bad = p;
-    bad.continent_octaves = 0;
-    EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
-    bad = p;
-    bad.continent_level = NAN;
-    EXPECT(mf_set_planet_params(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
 
     p.seed -= 1;
     EXPECT(mf_set_planet_params(ctx, &p) == MF_OK);
-}
-
-// Continents split the default planet into basins and land; turned off
-// (share 0, as parameters zeroed before they existed have), the planet is
-// the detail noise alone, whatever the other continent fields say.
-void testContinents()
-{
-    mf_planet_params on;
-    mf_default_planet_params(&on);
-    EXPECT(on.continent_share > 0.0f && on.continent_frequency > 0.0f && on.continent_octaves >= 1);
-    mf_planet_params off = on;
-    off.continent_share = 0.0f;
-    off.continent_frequency = 0.0f;
-    off.continent_octaves = 0;
-    off.continent_level = NAN;
-    mf_context* a = nullptr;
-    mf_context* b = nullptr;
-    EXPECT(mf_create(&on, &a) == MF_OK);
-    EXPECT(mf_create(&off, &b) == MF_OK);
-    if (!a || !b) {
-        mf_destroy(a);
-        mf_destroy(b);
-        return;
-    }
-    Rng rng;
-    std::vector<float> dirs;
-    for (int i = 0; i < 4096; ++i) {
-        const Vec3 d = rng.direction();
-        dirs.insert(dirs.end(), {d.x, d.y, d.z});
-    }
-    const uint32_t count = uint32_t(dirs.size() / 3);
-    std::vector<float> with(count), without(count);
-    EXPECT(mf_planet_heights(a, dirs.data(), count, with.data()) == MF_OK);
-    EXPECT(mf_planet_heights(b, dirs.data(), count, without.data()) == MF_OK);
-    // Land is at least the continents' share of the amplitude up, a basin's
-    // floor at most the rest; each covers a good part of the planet.
-    const float share = on.continent_share * on.amplitude;
-    int land = 0, basin = 0;
-    bool inShell = true, offSame = true;
-    for (uint32_t i = 0; i < count; ++i) {
-        inShell = inShell && with[i] >= 0.0f && with[i] <= on.amplitude;
-        land += with[i] >= share;
-        basin += with[i] <= on.amplitude - share;
-        offSame = offSame && without[i] >= 0.0f && without[i] <= on.amplitude;
-    }
-    EXPECT(inShell);
-    EXPECT(offSame);
-    EXPECT(land > int(count) / 5);
-    EXPECT(basin > int(count) / 5);
-    mf_planet_params got;
-    EXPECT(mf_get_planet_params(b, &got) == MF_OK && got.continent_share == 0.0f);
-    mf_destroy(a);
-    mf_destroy(b);
 }
 
 // mf_planet_heights is the noise under the surface: radius plus height along
@@ -2163,7 +2118,7 @@ void testPlanetErosion()
     mf_planet_erosion_params ep;
     mf_default_planet_erosion_params(&ep);
     EXPECT(ep.resolution == 1024 && ep.droplets.droplets == 6u * 1024u * 1024u);
-    EXPECT(ep.sea_level == 28.0f && ep.outlet_incision == 8.0f);
+    EXPECT(ep.sea_level == 40.0f && ep.outlet_incision == 8.0f);
     ep.resolution = 64;
     ep.droplets.droplets = 6 * 64 * 64;
 
@@ -2424,7 +2379,6 @@ int main(int argc, char** argv)
     testRegions(ctx);
     testDetail(ctx);
     testPlanetHeights(ctx);
-    testContinents();
     testErosion();
     testThermal();
     testPlanetErosion();

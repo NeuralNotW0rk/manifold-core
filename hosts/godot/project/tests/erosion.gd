@@ -1,7 +1,8 @@
 extends SceneTree
 ## Headless checks for ManifoldWorld's erosion: a bake lands on a worker and
-## moves the ground, a setting changed mid-bake bakes again with it, and
-## turning erosion off puts the bare planet back exactly.
+## moves the ground, a setting changed mid-bake bakes again with it,
+## turning erosion off puts the bare planet back exactly, and the planet's own
+## parameters rebuild the ground.
 ## Run with `--script res://tests/erosion.gd`; prints EROSION TEST PASS or
 ## FAIL lines.
 
@@ -82,5 +83,11 @@ func _process(_delta: float) -> bool:
 			_check(_moved(_first, third) > _dirs.size() / 2, "a new seed erodes differently")
 			_world.erosion = false
 			_check(_moved(_bare, _points()) == 0, "turning erosion off restores the bare planet")
+			# The planet's own parameters rebuild the ground.
+			var amplitude: float = _world.planet_amplitude
+			_world.planet_amplitude = amplitude * 0.5
+			_check(_moved(_bare, _points()) > _dirs.size() / 2, "a new amplitude moves the ground")
+			_world.planet_amplitude = amplitude
+			_check(_moved(_bare, _points()) == 0, "setting it back restores the planet")
 			_finish()
 	return false

@@ -101,11 +101,7 @@ manifold::sde::SdePlanet toSde(const mf_planet_params& p)
             p.amplitude,
             p.frequency,
             p.octaves,
-            p.seed,
-            p.continent_frequency,
-            p.continent_share,
-            p.continent_octaves,
-            p.continent_level};
+            p.seed};
 }
 
 mf_planet_params fromSde(const manifold::sde::SdePlanet& s)
@@ -115,11 +111,7 @@ mf_planet_params fromSde(const manifold::sde::SdePlanet& s)
             s.amplitude,
             s.frequency,
             s.octaves,
-            s.seed,
-            s.continentFrequency,
-            s.continentShare,
-            s.continentOctaves,
-            s.continentLevel};
+            s.seed};
 }
 
 // The carve grid is uploaded to the GPU as-is, so the C and shared layouts must agree.
@@ -263,11 +255,7 @@ bool isValid(const mf_planet_params& p)
 {
     return isFinite(p.center[0]) && isFinite(p.center[1]) && isFinite(p.center[2]) && p.radius > 0.0f
         && isFinite(p.radius) && p.amplitude >= 0.0f && isFinite(p.amplitude) && p.frequency > 0.0f
-        && isFinite(p.frequency) && p.octaves >= 1 && p.octaves <= 16 && p.continent_share >= 0.0f
-        && p.continent_share <= 1.0f
-        && (p.continent_share == 0.0f
-            || (p.continent_frequency > 0.0f && isFinite(p.continent_frequency) && p.continent_octaves >= 1
-                && p.continent_octaves <= 16 && isFinite(p.continent_level)));
+        && isFinite(p.frequency) && p.octaves >= 1 && p.octaves <= 16;
 }
 
 bool isValid(const mf_carve& c)
@@ -1254,7 +1242,7 @@ uint32_t mf_api_version(void)
 void mf_default_planet_params(mf_planet_params* out_params)
 {
     if (out_params)
-        *out_params = {{0.0f, 0.0f, 0.0f}, 5000.0f, 90.0f, 0.004f, 6u, 1337u, 0.00025f, 0.4f, 3u, 0.5f};
+        *out_params = {{0.0f, 0.0f, 0.0f}, 5000.0f, 300.0f, 0.004f, 6u, 1337u};
 }
 
 void mf_default_region_params(mf_region_params* out_params)
@@ -1718,7 +1706,7 @@ void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params)
     mf_default_erosion_params(&out_params->droplets);
     out_params->droplets.droplets = 6u * 1024u * 1024u;
     mf_default_thermal_params(&out_params->thermal);
-    out_params->sea_level = 28.0f; // about 45% sea on the default planet's continents
+    out_params->sea_level = 40.0f; // about 9% sea, in patches, on the default planet
     out_params->outlet_incision = 8.0f;
     out_params->stream_power = 1.0f;
     out_params->river_area = 250000.0f;

@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 11u
+#define MF_API_VERSION 12u
 
 typedef struct mf_context mf_context;
 
@@ -48,17 +48,6 @@ typedef struct mf_planet_params {
     float frequency;  /* features per metre of ground in the first octave */
     uint32_t octaves; /* 1..16 */
     uint32_t seed;
-    /* Continents: a second, low-frequency noise splits the planet into land
-     * and ocean basins, deciding continent_share of the amplitude (none in
-     * a basin, all of it on land) while the noise above decides the rest.
-     * continent_share 0 turns them off, and then the other three are
-     * ignored, so parameters zeroed before these fields existed keep their
-     * planet. */
-    float continent_frequency; /* features per metre in the first octave; > 0 */
-    float continent_share;     /* [0, 1] */
-    uint32_t continent_octaves; /* 1..16 */
-    float continent_level;     /* the continent noise (about 0.2..0.8) at the coast;
-                                  higher gives less land, 0.5 about half */
 } mf_planet_params;
 
 /* What a carve does to the terrain. */
@@ -578,7 +567,7 @@ typedef struct mf_planet_erosion_view {
 } mf_planet_erosion_view;
 
 /* resolution 1024 (about 7.7 m texels on the default planet), 4 passes, one
- * droplet per texel, sea level 28 m, outlets cut up to 8 m, stream power
+ * droplet per texel, sea level 40 m, outlets cut up to 8 m, stream power
  * 1, rivers from 0.25 km^2 drained and 0.3 m deep there, the default
  * droplet and thermal params otherwise. */
 MF_API void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params);
