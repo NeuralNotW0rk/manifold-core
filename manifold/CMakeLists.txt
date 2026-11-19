@@ -27,6 +27,8 @@ add_library(manifold ${lib_type}
   shared/sde_fractal_interpreter.h
   shared/sde_world.h
   shared/sde_terrain.h
+  src/drainage.cpp
+  src/drainage.h
   src/erosion.cpp
   src/erosion.h
   src/manifold.cpp

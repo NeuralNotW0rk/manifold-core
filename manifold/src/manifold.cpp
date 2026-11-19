@@ -2,6 +2,7 @@
 // exceptions: every entry point reports failure through mf_result instead.
 #include "manifold.h"
 
+#include "drainage.h"
 #include "erosion.h"
 #include "sde/sde_cpu.h"
 
@@ -1815,6 +1816,60 @@ mf_result mf_planet_heights(const mf_context* ctx, const float* dirs_xyz, uint32
         out_heights[i] = manifold::sde::sdePlanetHeight(ctx->planet, d * (1.0f / len));
     }
     return MF_OK;
+}
+
+struct mf_drainage {
+    manifold::DrainageNetwork net;
+    std::vector<float> directions; // net.mesh.dirs, flat
+};
+
+void mf_default_drainage_params(mf_drainage_params* out_params)
+{
+    if (out_params)
+        *out_params = {50.0f, 0.3f, 1u, 40.0f};
+}
+
+mf_result mf_planet_drainage(const mf_context* ctx, const mf_drainage_params* params, mf_drainage** out_drainage)
+{
+    if (!out_drainage)
+        return MF_ERROR_INVALID_ARGUMENT;
+    *out_drainage = nullptr;
+    if (!ctx || !params || !manifold::isValid(*params, ctx->planet.radius))
+        return MF_ERROR_INVALID_ARGUMENT;
+    try {
+        auto d = std::make_unique<mf_drainage>();
+        d->net = manifold::planetDrainage(ctx->planet, *params);
+        d->directions.reserve(d->net.mesh.dirs.size() * 3);
+        for (const float3& v : d->net.mesh.dirs)
+            d->directions.insert(d->directions.end(), {v.x, v.y, v.z});
+        *out_drainage = d.release();
+    } catch (const std::bad_alloc&) {
+        return MF_ERROR_OUT_OF_MEMORY;
+    }
+    return MF_OK;
+}
+
+mf_result mf_drainage_get(const mf_drainage* drainage, mf_drainage_view* out_view)
+{
+    if (!drainage || !out_view)
+        return MF_ERROR_INVALID_ARGUMENT;
+    const manifold::DrainageNetwork& n = drainage->net;
+    out_view->node_count = uint32_t(n.mesh.dirs.size());
+    out_view->spacing = n.mesh.spacing;
+    out_view->directions = drainage->directions.data();
+    out_view->heights = n.heights.data();
+    out_view->water_levels = n.levels.data();
+    out_view->drains_to = n.drainsTo.data();
+    out_view->drainage = n.drainage.data();
+    out_view->areas = n.mesh.area.data();
+    out_view->triangle_count = uint32_t(n.mesh.triangles.size() / 3);
+    out_view->triangles = n.mesh.triangles.data();
+    return MF_OK;
+}
+
+void mf_drainage_destroy(mf_drainage* drainage)
+{
+    delete drainage;
 }
 
 } // extern "C"

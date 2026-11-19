@@ -751,6 +751,66 @@ Vector3 ManifoldWorld::surface_point(const Vector3& direction) const
     return to_global(above - dir * t);
 }
 
+godot::Dictionary ManifoldWorld::planet_drainage(float spacing, float jitter, int seed) const
+{
+    godot::Dictionary out;
+    if (!context_)
+        return out;
+    mf_drainage_params params{};
+    mf_default_drainage_params(&params);
+    params.spacing = spacing;
+    params.jitter = jitter;
+    params.seed = uint32_t(seed);
+    params.sea_level = erosion_sea_level_;
+    const auto began = std::chrono::steady_clock::now();
+    mf_drainage* drainage = nullptr;
+    if (mf_planet_drainage(context_, &params, &drainage) != MF_OK) {
+        godot::UtilityFunctions::push_warning("ManifoldWorld: mf_planet_drainage rejected spacing ", spacing,
+                                              " / jitter ", jitter, " (see mf_drainage_params in manifold.h).");
+        return out;
+    }
+    mf_drainage_view v{};
+    mf_drainage_get(drainage, &v);
+    mf_planet_params planet{};
+    mf_get_planet_params(context_, &planet);
+    const Vector3 center(planet.center[0], planet.center[1], planet.center[2]);
+    const int64_t n = v.node_count;
+    godot::PackedVector3Array ground;
+    godot::PackedFloat32Array heights, levels, drained, areas;
+    godot::PackedInt32Array drains_to;
+    ground.resize(n);
+    heights.resize(n);
+    levels.resize(n);
+    drained.resize(n);
+    areas.resize(n);
+    drains_to.resize(n);
+    for (int64_t i = 0; i < n; ++i) {
+        const float* d = v.directions + 3 * i;
+        ground.set(i, center + Vector3(d[0], d[1], d[2]) * (planet.radius + v.heights[i]));
+        heights.set(i, v.heights[i]);
+        levels.set(i, v.water_levels[i]);
+        drained.set(i, v.drainage[i]);
+        areas.set(i, v.areas[i]);
+        drains_to.set(i, v.drains_to[i] == UINT32_MAX ? -1 : int32_t(v.drains_to[i]));
+    }
+    out["ground"] = ground;
+    out["heights"] = heights;
+    out["water_levels"] = levels;
+    out["drains_to"] = drains_to;
+    out["drainage"] = drained;
+    out["areas"] = areas;
+    godot::PackedInt32Array triangles;
+    triangles.resize(int64_t(v.triangle_count) * 3);
+    for (int64_t i = 0; i < triangles.size(); ++i)
+        triangles.set(i, int32_t(v.triangles[i]));
+    out["triangles"] = triangles;
+    out["center"] = center;
+    out["spacing"] = v.spacing;
+    mf_drainage_destroy(drainage);
+    out["ms"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    return out;
+}
+
 Vector3 ManifoldWorld::up_at(const Vector3& position) const
 {
     const Vector3 local_up = (to_local(position) - planet_center()).normalized();
@@ -1080,6 +1140,7 @@ void ManifoldWorld::_bind_methods()
                          &ManifoldWorld::carve_ray, DEFVAL(false));
     ClassDB::bind_method(D_METHOD("raycast", "from", "direction", "max_distance"), &ManifoldWorld::raycast);
     ClassDB::bind_method(D_METHOD("surface_point", "direction"), &ManifoldWorld::surface_point);
+    ClassDB::bind_method(D_METHOD("planet_drainage", "spacing", "jitter", "seed"), &ManifoldWorld::planet_drainage);
     ClassDB::bind_method(D_METHOD("set_world", "world"), &ManifoldWorld::set_world);
     ClassDB::bind_method(D_METHOD("get_world"), &ManifoldWorld::get_world);
     ClassDB::bind_method(D_METHOD("set_fractal", "fractal"), &ManifoldWorld::set_fractal);

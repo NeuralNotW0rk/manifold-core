@@ -590,6 +590,53 @@ MF_API mf_result mf_set_planet_water(mf_context* ctx, uint32_t resolution, const
  * mf_set_planet_params. */
 MF_API mf_result mf_get_planet_erosion(const mf_context* ctx, mf_planet_erosion_view* out_view);
 
+/* The planet's coarse drainage network: where water stands and where it
+ * flows at the scale of hundreds of metres to kilometres. It doesn't change
+ * the planet; it's the first part of erosion at two scales, where the
+ * network will carry valleys and rivers and the cube-sphere the fine detail.
+ *
+ * Nodes cover the sphere about spacing metres apart: a geodesic sphere (an
+ * icosahedron with each face cut into triangles), every node then moved at
+ * random by up to jitter times the spacing, so water isn't held to straight
+ * rows. The planet's noise is sampled at each node, any erosion ignored, and
+ * flooded from the sea as mf_erode_planet floods its texels: closed basins
+ * hold lakes up to the lowest point of their rims, and each node drains to
+ * one neighbour, down its steepest slope where it's dry, forming a tree
+ * rooted at the sea (or at the lowest node, with no ground under
+ * sea_level). */
+typedef struct mf_drainage_params {
+    float spacing;   /* metres between neighbouring nodes, about; > 0, and fewer than about
+                        4 million nodes on the planet */
+    float jitter;    /* [0, 0.4]: how far each node moves at random, in spacings */
+    uint32_t seed;   /* the jitter's */
+    float sea_level; /* metres above the planet's radius */
+} mf_drainage_params;
+
+typedef struct mf_drainage mf_drainage;
+
+/* Read-only view of a drainage network, valid until mf_drainage_destroy. */
+typedef struct mf_drainage_view {
+    uint32_t node_count;
+    float spacing;            /* mean metres between neighbours, after jitter */
+    const float* directions;  /* 3 per node: unit vectors from the planet's centre */
+    const float* heights;     /* ground, metres above the planet's radius */
+    const float* water_levels; /* water surface; the ground where dry (water stands where it's above) */
+    const uint32_t* drains_to; /* the node each one's water goes to next; UINT32_MAX at sea */
+    const float* drainage;    /* square metres draining through each node, its own included */
+    const float* areas;       /* square metres each node stands for; they sum to the sphere's */
+    uint32_t triangle_count;
+    const uint32_t* triangles; /* 3 nodes each, anticlockwise seen from outside */
+} mf_drainage_view;
+
+/* spacing 50 m, jitter 0.3, seed 1, sea level 40 m (as erosion's). */
+MF_API void mf_default_drainage_params(mf_drainage_params* out_params);
+/* Fails with MF_ERROR_INVALID_ARGUMENT for parameters out of range. The
+ * defaults take well under a second on the default planet. */
+MF_API mf_result mf_planet_drainage(const mf_context* ctx, const mf_drainage_params* params,
+                                    mf_drainage** out_drainage);
+MF_API mf_result mf_drainage_get(const mf_drainage* drainage, mf_drainage_view* out_view);
+MF_API void mf_drainage_destroy(mf_drainage* drainage);
+
 #ifdef __cplusplus
 }
 #endif

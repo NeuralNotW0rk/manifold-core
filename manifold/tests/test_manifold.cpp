@@ -2,6 +2,7 @@
 #include "manifold.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
@@ -2105,6 +2106,129 @@ void testThermal()
     EXPECT(mf_erode_thermal(&p, n, 1, c.data(), nullptr) == MF_ERROR_INVALID_ARGUMENT);
 }
 
+// The coarse drainage network on the default planet: a closed mesh of
+// about the asked spacing whose areas cover the sphere, all of it draining
+// to the sea, dry ground downhill, and the same network for the same seed.
+void testDrainage()
+{
+    mf_context* ctx = nullptr;
+    EXPECT(mf_create(nullptr, &ctx) == MF_OK);
+    if (!ctx)
+        return;
+    mf_planet_params planet;
+    mf_get_planet_params(ctx, &planet);
+    mf_drainage_params p;
+    mf_default_drainage_params(&p);
+    EXPECT(p.spacing == 50.0f && p.sea_level == 40.0f);
+
+    mf_drainage* d = nullptr;
+    const auto began = std::chrono::steady_clock::now();
+    EXPECT(mf_planet_drainage(ctx, &p, &d) == MF_OK);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    mf_drainage_view v{};
+    EXPECT(d && mf_drainage_get(d, &v) == MF_OK);
+    if (!d) {
+        mf_destroy(ctx);
+        return;
+    }
+    const uint32_t n = v.node_count;
+    std::printf("drainage: %u nodes %.1f m apart in %.0f ms\n", n, v.spacing, ms);
+
+    // A geodesic sphere: 10 f^2 + 2 nodes, 20 f^2 triangles, and every edge
+    // shared by exactly two of them (Euler: V - E + F = 2).
+    const uint32_t f = uint32_t(std::lround(std::sqrt(double(n - 2) / 10.0)));
+    EXPECT(n == 10 * f * f + 2 && v.triangle_count == 20 * f * f);
+    EXPECT(std::fabs(v.spacing - p.spacing) < 0.15f * p.spacing);
+    std::map<std::pair<uint32_t, uint32_t>, int> edges;
+    for (uint32_t t = 0; t < v.triangle_count; ++t)
+        for (int k = 0; k < 3; ++k) {
+            const uint32_t a = v.triangles[3 * t + k];
+            const uint32_t b = v.triangles[3 * t + (k + 1) % 3];
+            ++edges[{std::min(a, b), std::max(a, b)}];
+        }
+    bool twice = true;
+    std::vector<float> lengths;
+    for (const auto& e : edges) {
+        twice = twice && e.second == 2;
+        const float* a = v.directions + 3 * e.first.first;
+        const float* b = v.directions + 3 * e.first.second;
+        const float dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
+        lengths.push_back(planet.radius * std::sqrt(dx * dx + dy * dy + dz * dz));
+    }
+    EXPECT(twice);
+    // Jitter spreads the distances, but no two neighbours end up on top of
+    // each other.
+    std::sort(lengths.begin(), lengths.end());
+    auto at = [&](double q) { return lengths[size_t(q * double(lengths.size() - 1))]; };
+    std::printf("drainage: neighbours %.1f / %.1f / %.1f / %.1f / %.1f m apart (min, 5%%, median, 95%%, max)\n",
+                at(0.0), at(0.05), at(0.5), at(0.95), at(1.0));
+    EXPECT(at(0.0) > 0.1f * p.spacing);
+    EXPECT(int64_t(n) - int64_t(edges.size()) + int64_t(v.triangle_count) == 2);
+
+    // Areas cover the sphere; everything drains to the sea, so the sea's
+    // nodes take in all of it. Sea and lakes stand over ground; dry ground
+    // drains to water or ground no higher.
+    const double sphere = 4.0 * 3.14159265358979 * double(planet.radius) * double(planet.radius);
+    double areas = 0.0, toSea = 0.0;
+    int sea = 0, lake = 0;
+    bool unit = true, seaRight = true, downhill = true, gathers = true;
+    for (uint32_t i = 0; i < n; ++i) {
+        const float* dir = v.directions + 3 * i;
+        unit = unit && std::fabs(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2] - 1.0f) < 1e-4f;
+        areas += v.areas[i];
+        gathers = gathers && v.drainage[i] >= v.areas[i] * 0.999f;
+        if (v.drains_to[i] == UINT32_MAX) {
+            ++sea;
+            toSea += v.drainage[i];
+            seaRight = seaRight && v.water_levels[i] == p.sea_level && v.heights[i] < p.sea_level;
+        } else if (v.water_levels[i] > v.heights[i]) {
+            ++lake;
+        } else {
+            downhill = downhill && v.water_levels[v.drains_to[i]] <= v.heights[i];
+        }
+    }
+    EXPECT(unit);
+    EXPECT(std::fabs(areas / sphere - 1.0) < 1e-3);
+    EXPECT(std::fabs(toSea / sphere - 1.0) < 1e-3);
+    EXPECT(seaRight && downhill && gathers);
+    EXPECT(sea > 0 && lake > 0);
+    std::printf("drainage: %.1f%% sea, %.1f%% lake nodes\n", 100.0 * sea / n, 100.0 * lake / n);
+
+    // The same seed makes the same network; another moves the nodes.
+    mf_drainage* again = nullptr;
+    mf_drainage_params other = p;
+    other.seed = 2;
+    mf_drainage* moved = nullptr;
+    EXPECT(mf_planet_drainage(ctx, &p, &again) == MF_OK && mf_planet_drainage(ctx, &other, &moved) == MF_OK);
+    if (again && moved) {
+        mf_drainage_view a{}, m{};
+        mf_drainage_get(again, &a);
+        mf_drainage_get(moved, &m);
+        EXPECT(a.node_count == n && std::memcmp(a.directions, v.directions, size_t(n) * 3 * sizeof(float)) == 0);
+        EXPECT(std::memcmp(a.drains_to, v.drains_to, size_t(n) * sizeof(uint32_t)) == 0);
+        EXPECT(m.node_count == n && std::memcmp(m.directions, v.directions, size_t(n) * 3 * sizeof(float)) != 0);
+    }
+    mf_drainage_destroy(again);
+    mf_drainage_destroy(moved);
+    mf_drainage_destroy(d);
+
+    mf_drainage_params bad = p;
+    bad.spacing = 0.0f;
+    mf_drainage* none = nullptr;
+    EXPECT(mf_planet_drainage(ctx, &bad, &none) == MF_ERROR_INVALID_ARGUMENT && !none);
+    bad = p;
+    bad.spacing = 1.0f; // tens of millions of nodes
+    EXPECT(mf_planet_drainage(ctx, &bad, &none) == MF_ERROR_INVALID_ARGUMENT);
+    bad = p;
+    bad.jitter = 0.5f;
+    EXPECT(mf_planet_drainage(ctx, &bad, &none) == MF_ERROR_INVALID_ARGUMENT);
+    bad = p;
+    bad.sea_level = std::nanf("");
+    EXPECT(mf_planet_drainage(ctx, &bad, &none) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_planet_drainage(nullptr, &p, &none) == MF_ERROR_INVALID_ARGUMENT);
+    mf_destroy(ctx);
+}
+
 void testPlanetErosion()
 {
     mf_context* ctx = nullptr;
@@ -2381,6 +2505,7 @@ int main(int argc, char** argv)
     testPlanetHeights(ctx);
     testErosion();
     testThermal();
+    testDrainage();
     testPlanetErosion();
     mf_destroy(ctx);
 

@@ -88,6 +88,14 @@ public:
     godot::Vector3 surface_point(const godot::Vector3& direction) const;
     // Away from the planet centre: the way to point gravity.
     godot::Vector3 up_at(const godot::Vector3& position) const;
+    // The planet's coarse drainage network (mf_planet_drainage), its sea at
+    // erosion_sea_level, for drawing: "ground" (node positions on the bare
+    // ground, in this node's space), "heights", "water_levels", "drains_to"
+    // (-1 at sea), "drainage" (m^2), "areas" (m^2), "triangles" (3 node
+    // indices each, anticlockwise from outside), "center", "spacing"
+    // (mean metres between neighbours) and "ms" (time taken). Empty if it
+    // fails.
+    godot::Dictionary planet_drainage(float spacing, float jitter, int seed) const;
     // Time the last remesh took on its worker, and on the main thread to install.
     float get_last_mesh_ms() const { return last_mesh_ms_; }
     float get_last_install_ms() const { return last_install_ms_; }
