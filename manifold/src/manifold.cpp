@@ -75,6 +75,18 @@ struct Fractal {
 
 } // namespace
 
+struct mf_drainage {
+    manifold::DrainageNetwork net;
+    std::vector<float> directions; // net.mesh.dirs, flat
+
+    explicit mf_drainage(manifold::DrainageNetwork n) : net(std::move(n))
+    {
+        directions.reserve(net.mesh.dirs.size() * 3);
+        for (const manifold::sde::float3& v : net.mesh.dirs)
+            directions.insert(directions.end(), {v.x, v.y, v.z});
+    }
+};
+
 struct mf_context {
     manifold::sde::SdePlanet planet; // points into erosion
     std::vector<float> erosion;      // mf_erode_planet's offsets; empty for none
@@ -82,6 +94,7 @@ struct mf_context {
     std::vector<uint8_t> waterKinds; // mf_erode_planet's mask, drainage and drains-to; empty for none
     std::vector<float> drainage;
     std::vector<uint32_t> drainsTo;
+    std::shared_ptr<const mf_drainage> landscape; // mf_erode_planet's landscape network; null for none
     std::vector<mf_carve> carves;
     CarveGrid grid;
     Fractal fractal;
@@ -1313,6 +1326,7 @@ mf_result mf_set_planet_params(mf_context* ctx, const mf_planet_params* params)
     ctx->waterKinds = {};
     ctx->drainage = {};
     ctx->drainsTo = {};
+    ctx->landscape.reset();
     return MF_OK;
 }
 
@@ -1712,14 +1726,17 @@ void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params)
     out_params->stream_power = 1.0f;
     out_params->river_area = 250000.0f;
     out_params->river_depth = 0.3f;
+    out_params->standing_water = 1u;
+    mf_default_landscape_params(&out_params->landscape);
 }
 
 mf_result mf_erode_planet(mf_context* ctx, const mf_planet_erosion_params* params)
 {
-    if (!ctx || !params || !manifold::isValid(*params))
+    if (!ctx || !params || !manifold::isValid(*params, ctx->planet.radius))
         return MF_ERROR_INVALID_ARGUMENT;
     try {
         manifold::PlanetBake bake = manifold::bakePlanetErosion(ctx->planet, *params);
+        ctx->landscape = bake.landscape ? std::make_shared<const mf_drainage>(*bake.landscape) : nullptr;
         ctx->erosion = std::move(bake.offsets);
         ctx->water = std::move(bake.water);
         ctx->waterKinds = std::move(bake.kinds);
@@ -1742,6 +1759,7 @@ void mf_clear_planet_erosion(mf_context* ctx)
     ctx->waterKinds = {};
     ctx->drainage = {};
     ctx->drainsTo = {};
+    ctx->landscape.reset();
     ctx->planet.erosion = nullptr;
     ctx->planet.erosionSize = 0u;
 }
@@ -1763,6 +1781,7 @@ mf_result mf_set_planet_erosion(mf_context* ctx, uint32_t resolution, const floa
     ctx->waterKinds = {};
     ctx->drainage = {};
     ctx->drainsTo = {};
+    ctx->landscape.reset();
     ctx->planet.erosion = ctx->erosion.data();
     ctx->planet.erosionSize = resolution;
     return MF_OK;
@@ -1775,6 +1794,7 @@ mf_result mf_set_planet_water(mf_context* ctx, uint32_t resolution, const float*
     ctx->waterKinds = {};
     ctx->drainage = {};
     ctx->drainsTo = {};
+    ctx->landscape.reset();
     if (!water_levels) {
         ctx->water = {};
         return MF_OK;
@@ -1818,15 +1838,16 @@ mf_result mf_planet_heights(const mf_context* ctx, const float* dirs_xyz, uint32
     return MF_OK;
 }
 
-struct mf_drainage {
-    manifold::DrainageNetwork net;
-    std::vector<float> directions; // net.mesh.dirs, flat
-};
-
 void mf_default_drainage_params(mf_drainage_params* out_params)
 {
     if (out_params)
-        *out_params = {50.0f, 0.3f, 1u, 40.0f};
+        *out_params = {50.0f, 0.3f, 1u, 40.0f, 1u};
+}
+
+void mf_default_landscape_params(mf_landscape_params* out_params)
+{
+    if (out_params)
+        *out_params = {50.0f, 0.3f, 1u, 1.0e6f, 1.0e4f, 2.0e-6f, 0.005f};
 }
 
 mf_result mf_planet_drainage(const mf_context* ctx, const mf_drainage_params* params, mf_drainage** out_drainage)
@@ -1837,12 +1858,7 @@ mf_result mf_planet_drainage(const mf_context* ctx, const mf_drainage_params* pa
     if (!ctx || !params || !manifold::isValid(*params, ctx->planet.radius))
         return MF_ERROR_INVALID_ARGUMENT;
     try {
-        auto d = std::make_unique<mf_drainage>();
-        d->net = manifold::planetDrainage(ctx->planet, *params);
-        d->directions.reserve(d->net.mesh.dirs.size() * 3);
-        for (const float3& v : d->net.mesh.dirs)
-            d->directions.insert(d->directions.end(), {v.x, v.y, v.z});
-        *out_drainage = d.release();
+        *out_drainage = new mf_drainage(manifold::planetDrainage(ctx->planet, *params));
     } catch (const std::bad_alloc&) {
         return MF_ERROR_OUT_OF_MEMORY;
     }
@@ -1864,7 +1880,19 @@ mf_result mf_drainage_get(const mf_drainage* drainage, mf_drainage_view* out_vie
     out_view->areas = n.mesh.area.data();
     out_view->triangle_count = uint32_t(n.mesh.triangles.size() / 3);
     out_view->triangles = n.mesh.triangles.data();
+    out_view->initial_heights = n.initial.data();
     return MF_OK;
+}
+
+mf_result mf_get_planet_landscape(const mf_context* ctx, mf_drainage_view* out_view)
+{
+    if (!ctx || !out_view)
+        return MF_ERROR_INVALID_ARGUMENT;
+    if (!ctx->landscape) {
+        *out_view = {};
+        return MF_OK;
+    }
+    return mf_drainage_get(ctx->landscape.get(), out_view);
 }
 
 void mf_drainage_destroy(mf_drainage* drainage)

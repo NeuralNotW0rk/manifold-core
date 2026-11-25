@@ -262,6 +262,7 @@ godot::Ref<ManifoldFractal> planet_mandelbox(float planet_radius)
 ManifoldWorld::ManifoldWorld()
 {
     mf_default_planet_params(&planet_);
+    mf_default_landscape_params(&erosion_landscape_);
     if (mf_create(&planet_, &context_) != MF_OK)
         godot::UtilityFunctions::push_error("ManifoldWorld: mf_create failed");
 }
@@ -762,6 +763,7 @@ godot::Dictionary ManifoldWorld::planet_drainage(float spacing, float jitter, in
     params.jitter = jitter;
     params.seed = uint32_t(seed);
     params.sea_level = erosion_sea_level_;
+    params.standing_water = erosion_standing_water_ ? 1u : 0u;
     const auto began = std::chrono::steady_clock::now();
     mf_drainage* drainage = nullptr;
     if (mf_planet_drainage(context_, &params, &drainage) != MF_OK) {
@@ -771,23 +773,37 @@ godot::Dictionary ManifoldWorld::planet_drainage(float spacing, float jitter, in
     }
     mf_drainage_view v{};
     mf_drainage_get(drainage, &v);
+    out = drainage_dictionary(v);
+    mf_drainage_destroy(drainage);
+    out["ms"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    return out;
+}
+
+godot::Dictionary ManifoldWorld::drainage_dictionary(const mf_drainage_view& v) const
+{
+    godot::Dictionary out;
     mf_planet_params planet{};
     mf_get_planet_params(context_, &planet);
     const Vector3 center(planet.center[0], planet.center[1], planet.center[2]);
     const int64_t n = v.node_count;
+    // Drawn on the ground as it is now, not as the network sees it.
+    std::vector<float> ground_heights(size_t(n), 0.0f);
+    mf_planet_heights(context_, v.directions, v.node_count, ground_heights.data());
     godot::PackedVector3Array ground;
-    godot::PackedFloat32Array heights, levels, drained, areas;
+    godot::PackedFloat32Array heights, initial, levels, drained, areas;
     godot::PackedInt32Array drains_to;
     ground.resize(n);
     heights.resize(n);
+    initial.resize(n);
     levels.resize(n);
     drained.resize(n);
     areas.resize(n);
     drains_to.resize(n);
     for (int64_t i = 0; i < n; ++i) {
         const float* d = v.directions + 3 * i;
-        ground.set(i, center + Vector3(d[0], d[1], d[2]) * (planet.radius + v.heights[i]));
+        ground.set(i, center + Vector3(d[0], d[1], d[2]) * (planet.radius + ground_heights[size_t(i)]));
         heights.set(i, v.heights[i]);
+        initial.set(i, v.initial_heights[i]);
         levels.set(i, v.water_levels[i]);
         drained.set(i, v.drainage[i]);
         areas.set(i, v.areas[i]);
@@ -795,6 +811,7 @@ godot::Dictionary ManifoldWorld::planet_drainage(float spacing, float jitter, in
     }
     out["ground"] = ground;
     out["heights"] = heights;
+    out["initial_heights"] = initial;
     out["water_levels"] = levels;
     out["drains_to"] = drains_to;
     out["drainage"] = drained;
@@ -806,8 +823,7 @@ godot::Dictionary ManifoldWorld::planet_drainage(float spacing, float jitter, in
     out["triangles"] = triangles;
     out["center"] = center;
     out["spacing"] = v.spacing;
-    mf_drainage_destroy(drainage);
-    out["ms"] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    out["ms"] = 0.0;
     return out;
 }
 
@@ -898,6 +914,7 @@ void ManifoldWorld::schedule_erosion()
         if (view.resolution == 0)
             return;
         mf_clear_planet_erosion(context_);
+        landscape_.clear();
         upload_erosion({});
         ++world_version_;
         dirty_ = true;
@@ -921,6 +938,8 @@ void ManifoldWorld::schedule_erosion()
     job->params.stream_power = erosion_stream_power_;
     job->params.river_area = erosion_river_area_;
     job->params.river_depth = erosion_river_depth_;
+    job->params.standing_water = erosion_standing_water_ ? 1u : 0u;
+    job->params.landscape = erosion_landscape_;
     erosion_job_ = std::move(job);
     erosion_task_ = godot::WorkerThreadPool::get_singleton()->add_task(
         callable_mp(this, &ManifoldWorld::run_erosion_job), false, "Manifold erosion");
@@ -975,6 +994,9 @@ void ManifoldWorld::finish_erosion()
         return;
     }
     last_erosion_ms_ = job->ms;
+    mf_drainage_view landscape{};
+    mf_get_planet_landscape(job->context, &landscape);
+    landscape_ = landscape.node_count ? drainage_dictionary(landscape) : godot::Dictionary();
     godot::UtilityFunctions::print("Manifold erosion: ", int64_t(view.resolution), "^2 texels per face in ",
                                    int64_t(job->ms), " ms");
     upload_erosion(job->water);
@@ -1039,6 +1061,41 @@ void ManifoldWorld::set_erosion_river_depth(float metres)
         schedule_erosion();
 }
 
+void ManifoldWorld::set_erosion_standing_water(bool on)
+{
+    erosion_standing_water_ = on;
+    if (erosion_)
+        schedule_erosion();
+}
+
+void ManifoldWorld::set_erosion_landscape_years(float years)
+{
+    erosion_landscape_.duration = std::fmax(years, 0.0f);
+    if (erosion_)
+        schedule_erosion();
+}
+
+void ManifoldWorld::set_erosion_landscape_spacing(float metres)
+{
+    erosion_landscape_.spacing = std::fmax(metres, 1.0f);
+    if (erosion_)
+        schedule_erosion();
+}
+
+void ManifoldWorld::set_erosion_erodibility(float per_million_years)
+{
+    erosion_landscape_.erodibility = std::fmax(per_million_years, 0.0f) * 1.0e-6f;
+    if (erosion_)
+        schedule_erosion();
+}
+
+void ManifoldWorld::set_erosion_diffusivity(float square_metres_a_year)
+{
+    erosion_landscape_.diffusivity = std::fmax(square_metres_a_year, 0.0f);
+    if (erosion_)
+        schedule_erosion();
+}
+
 void ManifoldWorld::apply_planet()
 {
     if (!context_)
@@ -1053,6 +1110,7 @@ void ManifoldWorld::apply_planet()
     }
     // New parameters drop the erosion; a bake still running has the old
     // planet, so schedule_erosion has it dropped and bakes again.
+    landscape_.clear();
     upload_erosion({});
     ++world_version_;
     dirty_ = true;
@@ -1141,6 +1199,7 @@ void ManifoldWorld::_bind_methods()
     ClassDB::bind_method(D_METHOD("raycast", "from", "direction", "max_distance"), &ManifoldWorld::raycast);
     ClassDB::bind_method(D_METHOD("surface_point", "direction"), &ManifoldWorld::surface_point);
     ClassDB::bind_method(D_METHOD("planet_drainage", "spacing", "jitter", "seed"), &ManifoldWorld::planet_drainage);
+    ClassDB::bind_method(D_METHOD("planet_landscape"), &ManifoldWorld::planet_landscape);
     ClassDB::bind_method(D_METHOD("set_world", "world"), &ManifoldWorld::set_world);
     ClassDB::bind_method(D_METHOD("get_world"), &ManifoldWorld::get_world);
     ClassDB::bind_method(D_METHOD("set_fractal", "fractal"), &ManifoldWorld::set_fractal);
@@ -1279,6 +1338,30 @@ void ManifoldWorld::_bind_methods()
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "erosion_river_depth", godot::PROPERTY_HINT_RANGE,
                               "0,5,0.05,or_greater,suffix:m"),
                  "set_erosion_river_depth", "get_erosion_river_depth");
+    ClassDB::bind_method(D_METHOD("set_erosion_standing_water", "on"), &ManifoldWorld::set_erosion_standing_water);
+    ClassDB::bind_method(D_METHOD("get_erosion_standing_water"), &ManifoldWorld::get_erosion_standing_water);
+    ClassDB::bind_method(D_METHOD("set_erosion_landscape_years", "years"), &ManifoldWorld::set_erosion_landscape_years);
+    ClassDB::bind_method(D_METHOD("get_erosion_landscape_years"), &ManifoldWorld::get_erosion_landscape_years);
+    ClassDB::bind_method(D_METHOD("set_erosion_landscape_spacing", "metres"), &ManifoldWorld::set_erosion_landscape_spacing);
+    ClassDB::bind_method(D_METHOD("get_erosion_landscape_spacing"), &ManifoldWorld::get_erosion_landscape_spacing);
+    ClassDB::bind_method(D_METHOD("set_erosion_erodibility", "per_million_years"), &ManifoldWorld::set_erosion_erodibility);
+    ClassDB::bind_method(D_METHOD("get_erosion_erodibility"), &ManifoldWorld::get_erosion_erodibility);
+    ClassDB::bind_method(D_METHOD("set_erosion_diffusivity", "square_metres_a_year"), &ManifoldWorld::set_erosion_diffusivity);
+    ClassDB::bind_method(D_METHOD("get_erosion_diffusivity"), &ManifoldWorld::get_erosion_diffusivity);
+    ADD_PROPERTY(PropertyInfo(Variant::BOOL, "erosion_standing_water"), "set_erosion_standing_water",
+                 "get_erosion_standing_water");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "erosion_landscape_years", godot::PROPERTY_HINT_RANGE,
+                              "0,20000000,10000,or_greater,suffix:yr"),
+                 "set_erosion_landscape_years", "get_erosion_landscape_years");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "erosion_landscape_spacing", godot::PROPERTY_HINT_RANGE,
+                              "10,500,1,or_greater,suffix:m"),
+                 "set_erosion_landscape_spacing", "get_erosion_landscape_spacing");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "erosion_erodibility", godot::PROPERTY_HINT_RANGE,
+                              "0,50,0.01,or_greater,suffix:/Myr"),
+                 "set_erosion_erodibility", "get_erosion_erodibility");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "erosion_diffusivity", godot::PROPERTY_HINT_RANGE,
+                              "0,0.1,0.0001,or_greater,suffix:m²/yr"),
+                 "set_erosion_diffusivity", "get_erosion_diffusivity");
 }
 
 } // namespace manifold_godot

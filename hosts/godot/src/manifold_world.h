@@ -88,14 +88,18 @@ public:
     godot::Vector3 surface_point(const godot::Vector3& direction) const;
     // Away from the planet centre: the way to point gravity.
     godot::Vector3 up_at(const godot::Vector3& position) const;
-    // The planet's coarse drainage network (mf_planet_drainage), its sea at
-    // erosion_sea_level, for drawing: "ground" (node positions on the bare
-    // ground, in this node's space), "heights", "water_levels", "drains_to"
-    // (-1 at sea), "drainage" (m^2), "areas" (m^2), "triangles" (3 node
-    // indices each, anticlockwise from outside), "center", "spacing"
-    // (mean metres between neighbours) and "ms" (time taken). Empty if it
-    // fails.
+    // The planet's coarse drainage network (mf_planet_drainage), with the
+    // erosion settings' sea and standing water, for drawing: "ground" (node
+    // positions on the ground as drawn now, erosion and all, in this node's
+    // space), "heights" (the ground the network sees), "initial_heights",
+    // "water_levels", "drains_to" (-1 at an outlet), "drainage" (m^2),
+    // "areas" (m^2), "triangles" (3 node indices each, anticlockwise from
+    // outside), "center", "spacing" (mean metres between neighbours) and
+    // "ms" (time taken). Empty if it fails.
     godot::Dictionary planet_drainage(float spacing, float jitter, int seed) const;
+    // The network the last erosion bake's landscape stage eroded, laid out
+    // as planet_drainage's ("ms" is 0); empty if there's none.
+    godot::Dictionary planet_landscape() const { return landscape_; }
     // Time the last remesh took on its worker, and on the main thread to install.
     float get_last_mesh_ms() const { return last_mesh_ms_; }
     float get_last_install_ms() const { return last_install_ms_; }
@@ -185,6 +189,21 @@ public:
     float get_erosion_river_area() const { return erosion_river_area_; }
     void set_erosion_river_depth(float metres);
     float get_erosion_river_depth() const { return erosion_river_depth_; }
+    // mf_planet_erosion_params.standing_water: the sea and lakes, or no
+    // standing water anywhere.
+    void set_erosion_standing_water(bool on);
+    bool get_erosion_standing_water() const { return erosion_standing_water_; }
+    // The landscape stage (mf_landscape_params): years it runs (0 skips
+    // it), metres between its nodes, erodibility per million years, and
+    // diffusivity in square metres a year.
+    void set_erosion_landscape_years(float years);
+    float get_erosion_landscape_years() const { return erosion_landscape_.duration; }
+    void set_erosion_landscape_spacing(float metres);
+    float get_erosion_landscape_spacing() const { return erosion_landscape_.spacing; }
+    void set_erosion_erodibility(float per_million_years);
+    float get_erosion_erodibility() const { return erosion_landscape_.erodibility * 1.0e6f; }
+    void set_erosion_diffusivity(float square_metres_a_year);
+    float get_erosion_diffusivity() const { return erosion_landscape_.diffusivity; }
     bool is_eroding() const { return erosion_task_ >= 0; }
     float get_last_erosion_ms() const { return last_erosion_ms_; }
 
@@ -278,6 +297,10 @@ private:
     float erosion_stream_power_ = 1.0f;
     float erosion_river_area_ = 250000.0f;
     float erosion_river_depth_ = 0.3f;
+    bool erosion_standing_water_ = true;
+    mf_landscape_params erosion_landscape_{}; // set from mf_default_landscape_params
+    godot::Dictionary landscape_;             // planet_landscape()
+    godot::Dictionary drainage_dictionary(const mf_drainage_view& view) const;
     bool erosion_pending_ = false; // settings changed while a bake ran
     std::unique_ptr<ErosionJob> erosion_job_;
     int64_t erosion_task_ = -1;

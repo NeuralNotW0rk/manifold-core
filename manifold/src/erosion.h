@@ -1,9 +1,11 @@
 // Erosion internals shared between erosion.cpp and manifold.cpp.
 #pragma once
 
+#include "drainage.h"
 #include "manifold.h"
 #include "sde/sde_cpu.h"
 
+#include <memory>
 #include <vector>
 
 namespace manifold {
@@ -14,6 +16,7 @@ struct PlanetBake {
     std::vector<uint8_t> kinds;     // mf_water_kind
     std::vector<float> drainage;    // square metres draining through each texel
     std::vector<uint32_t> drainsTo; // next texel towards the sea; UINT32_MAX at sea
+    std::shared_ptr<const DrainageNetwork> landscape; // the landscape stage's network; null if it didn't run
 };
 
 // Erodes the planet's noise over a cube-sphere of 6 faces of
@@ -23,6 +26,7 @@ struct PlanetBake {
 // has. params must be valid (mf_erode_planet checks).
 PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosion_params& params);
 
-bool isValid(const mf_planet_erosion_params& p);
+// radius: the planet's, for the landscape stage's spacing.
+bool isValid(const mf_planet_erosion_params& p, float radius);
 
 } // namespace manifold

@@ -2226,6 +2226,140 @@ void testDrainage()
     bad.sea_level = std::nanf("");
     EXPECT(mf_planet_drainage(ctx, &bad, &none) == MF_ERROR_INVALID_ARGUMENT);
     EXPECT(mf_planet_drainage(nullptr, &p, &none) == MF_ERROR_INVALID_ARGUMENT);
+
+    // Without standing water: no sea or lakes, one outlet (the lowest
+    // node) taking everything in, and every node draining to ground no
+    // higher except a basin's bottom, which drains over its rim.
+    mf_drainage_params dry = p;
+    dry.standing_water = 0;
+    mf_drainage* d2 = nullptr;
+    EXPECT(mf_planet_drainage(ctx, &dry, &d2) == MF_OK);
+    if (d2) {
+        mf_drainage_view w{};
+        mf_drainage_get(d2, &w);
+        int outlets = 0, wet = 0, uphill = 0;
+        double gathered = 0.0;
+        float lowest = 1e30f;
+        for (uint32_t i = 0; i < w.node_count; ++i)
+            lowest = std::min(lowest, w.heights[i]);
+        for (uint32_t i = 0; i < w.node_count; ++i) {
+            wet += w.water_levels[i] != w.heights[i];
+            if (w.drains_to[i] == UINT32_MAX) {
+                ++outlets;
+                gathered += w.drainage[i];
+                EXPECT(w.heights[i] == lowest);
+            } else {
+                uphill += w.heights[w.drains_to[i]] > w.heights[i];
+            }
+        }
+        EXPECT(outlets == 1 && wet == 0);
+        EXPECT(std::fabs(gathered / sphere - 1.0) < 1e-3);
+        EXPECT(uphill > 0 && uphill < int(w.node_count) / 20); // basin bottoms only
+        std::printf("drainage without standing water: %d basins drain over their rims\n", uphill);
+    }
+    mf_drainage_destroy(d2);
+    mf_destroy(ctx);
+}
+
+// The landscape stage of mf_erode_planet: the network wears down (no
+// uplift, so ground mostly falls), its lakes drain as outlets are cut, and
+// what it changed reaches the texels. Without standing water the bake has
+// no sea or lakes at all.
+void testLandscape()
+{
+    mf_context* ctx = nullptr;
+    EXPECT(mf_create(nullptr, &ctx) == MF_OK);
+    if (!ctx)
+        return;
+    mf_drainage_view none{};
+    EXPECT(mf_get_planet_landscape(ctx, &none) == MF_OK && none.node_count == 0);
+
+    mf_planet_erosion_params ep;
+    mf_default_planet_erosion_params(&ep);
+    ep.resolution = 64;
+    ep.droplets.droplets = 0;
+    ep.thermal.iterations = 0;
+    ep.stream_power = 0.0f;
+    ep.outlet_incision = 0.0f;
+    ep.landscape.spacing = 100.0f; // quicker
+    const auto began = std::chrono::steady_clock::now();
+    EXPECT(mf_erode_planet(ctx, &ep) == MF_OK);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+    mf_drainage_view v{};
+    EXPECT(mf_get_planet_landscape(ctx, &v) == MF_OK && v.node_count > 0);
+    if (v.node_count > 0) {
+        double before = 0.0, after = 0.0, lakeBefore = 0.0, lakeAfter = 0.0;
+        int fell = 0;
+        for (uint32_t i = 0; i < v.node_count; ++i) {
+            before += v.areas[i] * v.initial_heights[i];
+            after += v.areas[i] * v.heights[i];
+            fell += v.heights[i] < v.initial_heights[i];
+            if (v.drains_to[i] != UINT32_MAX && v.water_levels[i] > v.heights[i])
+                lakeAfter += v.areas[i];
+        }
+        // The bare network's lakes, at the same spacing.
+        mf_drainage_params p;
+        mf_default_drainage_params(&p);
+        p.spacing = ep.landscape.spacing;
+        mf_drainage* bare = nullptr;
+        EXPECT(mf_planet_drainage(ctx, &p, &bare) == MF_OK);
+        if (bare) {
+            mf_drainage_view b{};
+            mf_drainage_get(bare, &b);
+            EXPECT(b.node_count == v.node_count);
+            for (uint32_t i = 0; i < b.node_count; ++i)
+                if (b.drains_to[i] != UINT32_MAX && b.water_levels[i] > b.heights[i])
+                    lakeBefore += b.areas[i];
+            EXPECT(std::memcmp(b.initial_heights, v.initial_heights, size_t(b.node_count) * sizeof(float)) == 0);
+        }
+        mf_drainage_destroy(bare);
+        const double sphere = 4.0 * 3.14159265358979 * 5000.0 * 5000.0;
+        std::printf("landscape: %u nodes in %.0f ms; mean ground %.1f -> %.1f m, lakes %.1f%% -> %.1f%%\n",
+                    v.node_count, ms, before / sphere, after / sphere, 100.0 * lakeBefore / sphere,
+                    100.0 * lakeAfter / sphere);
+        EXPECT(after < before);
+        EXPECT(fell > int(v.node_count) / 2);
+        EXPECT(lakeAfter < lakeBefore);
+    }
+    mf_planet_erosion_view view{};
+    mf_get_planet_erosion(ctx, &view);
+    float deepest = 0.0f;
+    for (size_t i = 0; i < size_t(6) * 64 * 64; ++i)
+        deepest = std::min(deepest, view.offsets[i]);
+    EXPECT(deepest < -1.0f); // the texels moved with the network
+
+    // Without standing water: no sea or lakes anywhere.
+    ep.standing_water = 0;
+    EXPECT(mf_erode_planet(ctx, &ep) == MF_OK);
+    mf_get_planet_erosion(ctx, &view);
+    bool noStanding = view.water_kinds != nullptr;
+    for (size_t i = 0; noStanding && i < size_t(6) * 64 * 64; ++i)
+        noStanding = view.water_kinds[i] != MF_WATER_SEA && view.water_kinds[i] != MF_WATER_LAKE;
+    EXPECT(noStanding);
+    EXPECT(mf_get_planet_landscape(ctx, &v) == MF_OK && v.node_count > 0);
+    bool dryNetwork = true;
+    for (uint32_t i = 0; i < v.node_count; ++i)
+        dryNetwork = dryNetwork && v.water_levels[i] == v.heights[i];
+    EXPECT(dryNetwork);
+
+    // Off, and dropped with the erosion.
+    ep.landscape.duration = 0.0f;
+    EXPECT(mf_erode_planet(ctx, &ep) == MF_OK);
+    EXPECT(mf_get_planet_landscape(ctx, &v) == MF_OK && v.node_count == 0 && v.heights == nullptr);
+    mf_clear_planet_erosion(ctx);
+
+    mf_planet_erosion_params bad = ep;
+    bad.landscape.duration = 1.0e6f;
+    bad.landscape.time_step = 0.0f;
+    EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad.landscape.time_step = 1.0f; // a million steps
+    EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = ep;
+    bad.landscape.duration = -1.0f;
+    EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
+    bad = ep;
+    bad.standing_water = 2;
+    EXPECT(mf_erode_planet(ctx, &bad) == MF_ERROR_INVALID_ARGUMENT);
     mf_destroy(ctx);
 }
 
@@ -2243,8 +2377,10 @@ void testPlanetErosion()
     mf_default_planet_erosion_params(&ep);
     EXPECT(ep.resolution == 1024 && ep.droplets.droplets == 6u * 1024u * 1024u);
     EXPECT(ep.sea_level == 40.0f && ep.outlet_incision == 8.0f);
+    EXPECT(ep.standing_water == 1u && ep.landscape.duration > 0.0f);
     ep.resolution = 64;
     ep.droplets.droplets = 6 * 64 * 64;
+    ep.landscape.duration = 0.0f; // the cube's passes alone; testLandscape has the rest
 
     // Directions to compare before and after.
     Rng rng;
@@ -2506,6 +2642,7 @@ int main(int argc, char** argv)
     testErosion();
     testThermal();
     testDrainage();
+    testLandscape();
     testPlanetErosion();
     mf_destroy(ctx);
 

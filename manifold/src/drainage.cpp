@@ -23,7 +23,7 @@ namespace {
 
 using sde::float3;
 
-constexpr uint32_t kNone = 0xffffffffu;
+constexpr uint32_t kNone = kNoNode;
 constexpr float kPi = 3.14159265f;
 
 float3 cross(float3 a, float3 b)
@@ -147,6 +147,7 @@ SphereMesh makeSphereMesh(uint32_t frequency, float radius, float jitter, uint32
     for (size_t e = 0; e < edges.size(); ++e)
         total += sde::length(m.dirs[edges[e].first] - m.dirs[edges[e].second]);
     m.spacing = float(total / double(edges.size())) * radius;
+    m.radius = radius;
 
     // Jitter: up to jitter * spacing in a random direction, uniform over the
     // disc, in the node's tangent plane.
@@ -183,114 +184,224 @@ SphereMesh makeSphereMesh(uint32_t frequency, float radius, float jitter, uint32
     return m;
 }
 
+std::vector<uint32_t> stackOrder(const std::vector<uint32_t>& down)
+{
+    // Donors of each node, counting-sorted, then breadth first from the
+    // outlets.
+    const size_t count = down.size();
+    std::vector<uint32_t> first(count + 1, 0);
+    for (uint32_t d : down)
+        if (d != kNone)
+            ++first[d + 1];
+    for (size_t i = 0; i < count; ++i)
+        first[i + 1] += first[i];
+    std::vector<uint32_t> donors(first[count]);
+    std::vector<uint32_t> fill(first.begin(), first.end() - 1);
+    for (size_t i = 0; i < count; ++i)
+        if (down[i] != kNone)
+            donors[fill[down[i]]++] = uint32_t(i);
+    std::vector<uint32_t> order;
+    order.reserve(count);
+    for (size_t i = 0; i < count; ++i)
+        if (down[i] == kNone)
+            order.push_back(uint32_t(i));
+    for (size_t k = 0; k < order.size(); ++k) {
+        const uint32_t c = order[k];
+        for (uint32_t j = first[c]; j < first[c + 1]; ++j)
+            order.push_back(donors[j]);
+    }
+    return order;
+}
+
+std::vector<float> drainageArea(const Routing& w, const std::vector<float>& area)
+{
+    std::vector<float> drained = area;
+    for (size_t k = w.order.size(); k-- > 0;) {
+        const uint32_t c = w.order[k];
+        if (w.down[c] != kNone)
+            drained[w.down[c]] += drained[c];
+    }
+    return drained;
+}
+
+float coarsePlanetHeight(const sde::SdePlanet& planet, sde::float3 dir, float spacing)
+{
+    // The noise of sdePlanetHeight (keep the two in step), with each octave
+    // finer than two spacings replaced by value noise's mean.
+    const sde::float3 q = dir * planet.radius;
+    const float finest = 0.5f / spacing;
+    float sum = 0.0f;
+    float norm = 0.0f;
+    float amp = 0.5f;
+    float freq = planet.frequency;
+    for (uint32_t i = 0; i < planet.octaves; i++) {
+        sum += amp * (freq <= finest ? sde::sdeValueNoise(q * freq, planet.seed + i * 1013u) : 0.5f);
+        norm += amp;
+        amp *= 0.5f;
+        freq *= 2.0f;
+    }
+    const float n = sum / std::max(norm, 0.000001f);
+    return planet.amplitude * n * n;
+}
+
+namespace {
+
+DrainageNetwork bareNetwork(const sde::SdePlanet& planet, float spacing, float jitter, uint32_t seed)
+{
+    DrainageNetwork net;
+    net.mesh = makeSphereMesh(sphereFrequency(planet.radius, spacing), planet.radius, jitter, seed);
+    const size_t count = net.mesh.dirs.size();
+    net.initial.resize(count);
+    for (size_t i = 0; i < count; ++i)
+        net.initial[i] = coarsePlanetHeight(planet, net.mesh.dirs[i], net.mesh.spacing);
+    net.heights = net.initial;
+    return net;
+}
+
+Routing routeNetwork(const SphereMesh& m, const std::vector<float>& heights, float seaLevel, bool standing)
+{
+    return route(heights, seaLevel, standing, [&m](uint32_t c, auto&& f) { m.neighbours(c, f); });
+}
+
+void finish(DrainageNetwork& net, Routing w)
+{
+    net.drainage = drainageArea(w, net.mesh.area);
+    net.levels = std::move(w.level);
+    net.drainsTo = std::move(w.down);
+}
+
+} // namespace
+
+DrainageNetwork planetDrainage(const sde::SdePlanet& planet, const mf_drainage_params& params)
+{
+    DrainageNetwork net = bareNetwork(planet, params.spacing, params.jitter, params.seed);
+    finish(net, routeNetwork(net.mesh, net.heights, params.sea_level, params.standing_water != 0));
+    return net;
+}
+
+DrainageNetwork evolveLandscape(const sde::SdePlanet& planet, const mf_landscape_params& params, bool standing,
+                                float seaLevel)
+{
+    DrainageNetwork net = bareNetwork(planet, params.spacing, params.jitter, params.seed);
+    const SphereMesh& m = net.mesh;
+    const size_t count = m.dirs.size();
+    std::vector<float>& h = net.heights;
+
+    // Hillslope creep, dh/dt = D * laplacian(h). On a mesh about evenly
+    // spaced, the laplacian at a node with n neighbours is about
+    // (4 / n) * sum((h_j - h_i) / d_ij^2) (exact for a regular hexagonal
+    // one). Each node's weights, and enough substeps per step to keep the
+    // explicit update stable (no node's weights times the substep over 1/2).
+    std::vector<float> weights(m.adj.size());
+    float heaviest = 0.0f;
+    for (uint32_t i = 0; i < count; ++i) {
+        const float n = float(m.start[i + 1] - m.start[i]);
+        float sum = 0.0f;
+        for (uint32_t k = m.start[i]; k < m.start[i + 1]; ++k) {
+            const float d = m.radius * sde::length(m.dirs[i] - m.dirs[m.adj[k]]);
+            weights[k] = 4.0f / (n * d * d);
+            sum += weights[k];
+        }
+        heaviest = std::max(heaviest, sum);
+    }
+
+    const uint32_t steps = std::max(1u, uint32_t(std::ceil(params.duration / params.time_step)));
+    const float dt = params.duration / float(steps);
+    const uint32_t creeps = std::max(1u, uint32_t(std::ceil(params.diffusivity * dt * heaviest / 0.5f)));
+    const float creepDt = params.diffusivity * dt / float(creeps);
+    std::vector<float> next(count);
+    for (uint32_t step = 0; step < steps; ++step) {
+        // Channels: one implicit step of stream power, dh/dt = -K A^0.5 S,
+        // solved from the outlets up, each node against its receiver's new
+        // height, so it's stable at any step (Braun and Willett 2013): no
+        // node drops below the one it drains to. Standing water is the base
+        // level: lakes and the sea don't erode, and a stream into one cuts
+        // down only to its surface. Without standing water, a basin's bottom
+        // drains up over its rim and doesn't erode on the way.
+        const Routing w = routeNetwork(m, h, seaLevel, standing);
+        const std::vector<float> area = drainageArea(w, m.area);
+        for (uint32_t c : w.order) {
+            const uint32_t r = w.down[c];
+            if (r == kNone || w.wet(h, c))
+                continue;
+            const float base = w.wet(h, r) ? w.level[r] : h[r];
+            if (!(h[c] > base))
+                continue;
+            const float length = m.radius * sde::length(m.dirs[c] - m.dirs[r]);
+            const float f = params.erodibility * dt * std::sqrt(area[c]) / length;
+            h[c] = (h[c] + f * base) / (1.0f + f);
+        }
+        // Hillslopes everywhere, the sea floor too.
+        for (uint32_t s = 0; s < creeps; ++s) {
+            for (uint32_t i = 0; i < count; ++i) {
+                float change = 0.0f;
+                for (uint32_t k = m.start[i]; k < m.start[i + 1]; ++k)
+                    change += weights[k] * (h[m.adj[k]] - h[i]);
+                next[i] = h[i] + creepDt * change;
+            }
+            h.swap(next);
+        }
+    }
+    finish(net, routeNetwork(m, h, seaLevel, standing));
+    return net;
+}
+
+MeshSampler::MeshSampler(const SphereMesh& mesh) : mesh_(mesh)
+{
+    // Wide enough to blend neighbours smoothly, narrow enough to keep
+    // features a few spacings across.
+    const float width = 0.6f * mesh.spacing / mesh.radius;
+    invWidth2_ = 1.0f / (width * width);
+}
+
+float MeshSampler::operator()(sde::float3 dir, const std::vector<float>& values)
+{
+    auto dist2 = [&](uint32_t i) {
+        const sde::float3 d = mesh_.dirs[i] - dir;
+        return sde::dot(d, d);
+    };
+    // Walk to the nearest node: towards whichever neighbour is closer,
+    // until none is.
+    float best = dist2(at_);
+    for (bool moved = true; moved;) {
+        moved = false;
+        for (uint32_t k = mesh_.start[at_]; k < mesh_.start[at_ + 1]; ++k) {
+            const uint32_t nb = mesh_.adj[k];
+            const float d = dist2(nb);
+            if (d < best) {
+                best = d;
+                at_ = nb;
+                moved = true;
+            }
+        }
+    }
+    float weight = std::exp(-best * invWidth2_);
+    float sum = weight * values[at_];
+    for (uint32_t k = mesh_.start[at_]; k < mesh_.start[at_ + 1]; ++k) {
+        const uint32_t nb = mesh_.adj[k];
+        const float w = std::exp(-dist2(nb) * invWidth2_);
+        sum += w * values[nb];
+        weight += w;
+    }
+    return sum / weight;
+}
+
 bool isValid(const mf_drainage_params& p, float radius)
 {
     return p.spacing > 0.0f && std::isfinite(p.spacing) && p.jitter >= 0.0f && p.jitter <= 0.4f
         && std::isfinite(p.sea_level) && sphereFrequency(radius, p.spacing) != 0u;
 }
 
-DrainageNetwork planetDrainage(const sde::SdePlanet& planet, const mf_drainage_params& params)
+bool isValid(const mf_landscape_params& p, float radius)
 {
-    DrainageNetwork net;
-    net.mesh = makeSphereMesh(sphereFrequency(planet.radius, params.spacing), planet.radius, params.jitter,
-                              params.seed);
-    const SphereMesh& m = net.mesh;
-    const size_t count = m.dirs.size();
-
-    sde::SdePlanet bare = planet;
-    bare.erosion = nullptr;
-    bare.erosionSize = 0u;
-    net.heights.resize(count);
-    for (size_t i = 0; i < count; ++i)
-        net.heights[i] = sde::sdePlanetHeight(bare, m.dirs[i]);
-    const std::vector<float>& heights = net.heights;
-
-    // The flood: as erosion.cpp's, over the mesh's neighbours. Open holds
-    // dry nodes by height; the pit queue holds nodes under water, which all
-    // share the level of the one that reached them, so need no sorting.
-    std::vector<float>& level = net.levels;
-    std::vector<uint32_t>& down = net.drainsTo;
-    level.assign(count, 0.0f);
-    down.assign(count, kNone);
-    std::vector<uint32_t> order;
-    order.reserve(count);
-    std::vector<uint8_t> closed(count, 0);
-    using Entry = std::pair<float, uint32_t>;
-    std::priority_queue<Entry, std::vector<Entry>, std::greater<Entry>> open;
-    std::vector<uint32_t> pit;
-    size_t head = 0;
-    for (size_t i = 0; i < count; ++i)
-        if (heights[i] < params.sea_level) {
-            closed[i] = 1;
-            level[i] = params.sea_level;
-            pit.push_back(uint32_t(i));
-        }
-    if (pit.empty()) {
-        const size_t lowest = size_t(std::min_element(heights.begin(), heights.end()) - heights.begin());
-        closed[lowest] = 1;
-        level[lowest] = heights[lowest];
-        pit.push_back(uint32_t(lowest));
-    }
-    for (;;) {
-        uint32_t c;
-        if (head < pit.size()) {
-            c = pit[head++];
-        } else {
-            if (open.empty())
-                break;
-            pit.clear();
-            head = 0;
-            c = open.top().second;
-            open.pop();
-        }
-        order.push_back(c);
-        for (uint32_t k = m.start[c]; k < m.start[c + 1]; ++k) {
-            const uint32_t nb = m.adj[k];
-            if (closed[nb])
-                continue;
-            closed[nb] = 1;
-            down[nb] = c;
-            if (heights[nb] < level[c]) {
-                level[nb] = level[c]; // under the same water, or a new lake spilling over c
-                pit.push_back(nb);
-            } else {
-                level[nb] = heights[nb];
-                open.push({heights[nb], nb});
-            }
-        }
-    }
-
-    // The flood links each node to whichever neighbour reached it first.
-    // Dry nodes drain instead down their steepest slope to a neighbour
-    // reached before them (onto a lake's surface, if it's one), so links
-    // still point earlier in order and form a tree. Lakes keep their way out.
-    std::vector<uint32_t> rank(count);
-    for (size_t k = 0; k < order.size(); ++k)
-        rank[order[k]] = uint32_t(k);
-    for (uint32_t c : order) {
-        if (down[c] == kNone || level[c] > heights[c])
-            continue;
-        float steepest = -std::numeric_limits<float>::infinity();
-        for (uint32_t k = m.start[c]; k < m.start[c + 1]; ++k) {
-            const uint32_t nb = m.adj[k];
-            if (rank[nb] >= rank[c])
-                continue;
-            const float slope = (heights[c] - level[nb]) / sde::length(m.dirs[c] - m.dirs[nb]);
-            if (slope > steepest) {
-                steepest = slope;
-                down[c] = nb;
-            }
-        }
-    }
-
-    // Area drained: each node's own passed down the tree, ridges first.
-    net.drainage = m.area;
-    for (size_t k = order.size(); k-- > 0;) {
-        const uint32_t c = order[k];
-        if (down[c] != kNone)
-            net.drainage[down[c]] += net.drainage[c];
-    }
-    return net;
+    if (!(p.duration >= 0.0f) || !std::isfinite(p.duration))
+        return false;
+    if (p.duration == 0.0f)
+        return true; // off: the rest is ignored
+    return p.spacing > 0.0f && std::isfinite(p.spacing) && p.jitter >= 0.0f && p.jitter <= 0.4f
+        && sphereFrequency(radius, p.spacing) != 0u && p.time_step > 0.0f && std::isfinite(p.time_step)
+        && p.duration / p.time_step <= 100000.0f && p.erodibility >= 0.0f && std::isfinite(p.erodibility)
+        && p.diffusivity >= 0.0f && std::isfinite(p.diffusivity);
 }
 
 } // namespace manifold

@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 12u
+#define MF_API_VERSION 13u
 
 typedef struct mf_context mf_context;
 
@@ -497,6 +497,40 @@ MF_API void mf_default_thermal_params(mf_thermal_params* out_params);
 MF_API mf_result mf_erode_thermal(const mf_thermal_params* params, uint32_t width, uint32_t height,
                                   float* heights, float* out_moved);
 
+/* Erosion over geological time at the scale of valleys and river networks,
+ * on a coarse network of nodes about spacing metres apart (as
+ * mf_planet_drainage's). The network sees the planet's noise with only
+ * the octaves at least two spacings across, so it shapes the large forms
+ * and leaves the fine ones to the cube-sphere.
+ *
+ * Each time step routes the water (as mf_planet_drainage does), then:
+ *   - channels cut by stream power: ground falls at erodibility *
+ *     sqrt(area drained) * slope metres a year, towards the node it drains
+ *     to, solved implicitly so it's stable at any step and never cuts
+ *     below where it drains (Braun and Willett 2013). With the sea on, the
+ *     sea and lakes are base levels that don't erode.
+ *   - hillslopes creep: ground moves downslope at diffusivity * slope
+ *     square metres a year, which rounds ridges off and smooths valley
+ *     sides.
+ * There's no uplift: the land only wears down.
+ *
+ * As a rough guide to the scales: a channel draining 1 km^2 on a 10% slope
+ * cuts erodibility * 100 metres a year; creep smooths features narrower
+ * than about sqrt(diffusivity * duration) metres. */
+typedef struct mf_landscape_params {
+    float spacing;     /* metres between nodes, as mf_drainage_params' */
+    float jitter;      /* [0, 0.4], as mf_drainage_params' */
+    uint32_t seed;     /* the jitter's */
+    float duration;    /* years; >= 0, and 0 skips it */
+    float time_step;   /* years; > 0, at most 100000 steps */
+    float erodibility; /* per year; >= 0 */
+    float diffusivity; /* square metres per year; >= 0 */
+} mf_landscape_params;
+
+/* spacing 50 m, jitter 0.3, seed 1, 1 million years in steps of 10000,
+ * erodibility 2e-6 per year, diffusivity 0.005 m^2 per year. */
+MF_API void mf_default_landscape_params(mf_landscape_params* out_params);
+
 /* Baked planet erosion. The planet's noise is sampled on a cube-sphere (see
  * sdeCubeFace in manifold/shared/sde_terrain.h for the faces), eroded by
  * droplets and slumping that cross face edges, and the change kept as
@@ -535,6 +569,15 @@ typedef struct mf_planet_erosion_params {
     float stream_power;         /* unitless erodibility times time over all passes; >= 0; 0 cuts no valleys */
     float river_area;           /* square metres draining through a texel that make it a river; > 0 */
     float river_depth;          /* metres of water in a river draining river_area; >= 0 */
+    /* 1: the sea and lakes, as above. 0: no water stands anywhere. The
+     * lowest point of the planet is where all water goes; a closed basin's
+     * water runs down to its bottom and on over the lowest point of its
+     * rim as a lake's would, but the basin stays dry (no outlets are cut,
+     * and droplets carry on through). sea_level is then ignored. */
+    uint32_t standing_water;
+    /* Erosion at a second, coarser scale, run first (see
+     * mf_landscape_params); landscape.duration 0 skips it. */
+    mf_landscape_params landscape;
 } mf_planet_erosion_params;
 
 /* What a texel of the planet's water mask holds. */
@@ -568,8 +611,9 @@ typedef struct mf_planet_erosion_view {
 
 /* resolution 1024 (about 7.7 m texels on the default planet), 4 passes, one
  * droplet per texel, sea level 40 m, outlets cut up to 8 m, stream power
- * 1, rivers from 0.25 km^2 drained and 0.3 m deep there, the default
- * droplet and thermal params otherwise. */
+ * 1, rivers from 0.25 km^2 drained and 0.3 m deep there, standing water
+ * on, mf_default_landscape_params, the default droplet and thermal params
+ * otherwise. */
 MF_API void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params);
 /* Replaces any erosion with a new bake. Single-threaded and deterministic;
  * the defaults take about half a minute. */
@@ -592,24 +636,30 @@ MF_API mf_result mf_get_planet_erosion(const mf_context* ctx, mf_planet_erosion_
 
 /* The planet's coarse drainage network: where water stands and where it
  * flows at the scale of hundreds of metres to kilometres. It doesn't change
- * the planet; it's the first part of erosion at two scales, where the
- * network will carry valleys and rivers and the cube-sphere the fine detail.
+ * the planet; mf_erode_planet erodes on one like it (mf_landscape_params)
+ * before the cube-sphere's finer passes.
  *
  * Nodes cover the sphere about spacing metres apart: a geodesic sphere (an
  * icosahedron with each face cut into triangles), every node then moved at
  * random by up to jitter times the spacing, so water isn't held to straight
- * rows. The planet's noise is sampled at each node, any erosion ignored, and
- * flooded from the sea as mf_erode_planet floods its texels: closed basins
- * hold lakes up to the lowest point of their rims, and each node drains to
- * one neighbour, down its steepest slope where it's dry, forming a tree
- * rooted at the sea (or at the lowest node, with no ground under
- * sea_level). */
+ * rows. Each node's ground is the planet's noise with only the octaves at
+ * least two spacings across (finer ones at their average), any erosion
+ * ignored.
+ *
+ * Water drains to outlets, routed as mf_erode_planet routes its texels.
+ * With standing water, the outlets are the sea (every node under
+ * sea_level) and closed basins hold lakes up to the lowest point of their
+ * rims. Without, the outlet is the lowest node, and a closed basin's water
+ * runs down to its bottom and on over its rim's lowest point, but stays
+ * dry. Either way each node drains to one other, down its steepest slope
+ * where it's dry, in a tree rooted at the outlets. */
 typedef struct mf_drainage_params {
-    float spacing;   /* metres between neighbouring nodes, about; > 0, and fewer than about
-                        4 million nodes on the planet */
-    float jitter;    /* [0, 0.4]: how far each node moves at random, in spacings */
-    uint32_t seed;   /* the jitter's */
-    float sea_level; /* metres above the planet's radius */
+    float spacing;           /* metres between neighbouring nodes, about; > 0, and fewer than about
+                                4 million nodes on the planet */
+    float jitter;            /* [0, 0.4]: how far each node moves at random, in spacings */
+    uint32_t seed;           /* the jitter's */
+    float sea_level;         /* metres above the planet's radius; ignored without standing water */
+    uint32_t standing_water; /* 1: a sea and lakes; 0: none */
 } mf_drainage_params;
 
 typedef struct mf_drainage mf_drainage;
@@ -617,18 +667,20 @@ typedef struct mf_drainage mf_drainage;
 /* Read-only view of a drainage network, valid until mf_drainage_destroy. */
 typedef struct mf_drainage_view {
     uint32_t node_count;
-    float spacing;            /* mean metres between neighbours, after jitter */
-    const float* directions;  /* 3 per node: unit vectors from the planet's centre */
-    const float* heights;     /* ground, metres above the planet's radius */
-    const float* water_levels; /* water surface; the ground where dry (water stands where it's above) */
-    const uint32_t* drains_to; /* the node each one's water goes to next; UINT32_MAX at sea */
-    const float* drainage;    /* square metres draining through each node, its own included */
-    const float* areas;       /* square metres each node stands for; they sum to the sphere's */
+    float spacing;              /* mean metres between neighbours, after jitter */
+    const float* directions;    /* 3 per node: unit vectors from the planet's centre */
+    const float* heights;       /* ground, metres above the planet's radius */
+    const float* water_levels;  /* water surface; the ground where dry (water stands where it's above) */
+    const uint32_t* drains_to;  /* the node each one's water goes to next; UINT32_MAX at an outlet */
+    const float* drainage;      /* square metres draining through each node, its own included */
+    const float* areas;         /* square metres each node stands for; they sum to the sphere's */
     uint32_t triangle_count;
-    const uint32_t* triangles; /* 3 nodes each, anticlockwise seen from outside */
+    const uint32_t* triangles;  /* 3 nodes each, anticlockwise seen from outside */
+    const float* initial_heights; /* the ground before any erosion; heights itself for mf_planet_drainage */
 } mf_drainage_view;
 
-/* spacing 50 m, jitter 0.3, seed 1, sea level 40 m (as erosion's). */
+/* spacing 50 m, jitter 0.3, seed 1, sea level 40 m (as erosion's),
+ * standing water on. */
 MF_API void mf_default_drainage_params(mf_drainage_params* out_params);
 /* Fails with MF_ERROR_INVALID_ARGUMENT for parameters out of range. The
  * defaults take well under a second on the default planet. */
@@ -636,6 +688,11 @@ MF_API mf_result mf_planet_drainage(const mf_context* ctx, const mf_drainage_par
                                     mf_drainage** out_drainage);
 MF_API mf_result mf_drainage_get(const mf_drainage* drainage, mf_drainage_view* out_view);
 MF_API void mf_drainage_destroy(mf_drainage* drainage);
+/* The network mf_erode_planet's landscape stage eroded, after its last
+ * step: heights eroded, initial_heights before. node_count is 0 (and the
+ * rest null) when the erosion had no landscape stage or there's none. It
+ * stays valid as mf_get_planet_erosion's does. */
+MF_API mf_result mf_get_planet_landscape(const mf_context* ctx, mf_drainage_view* out_view);
 
 #ifdef __cplusplus
 }

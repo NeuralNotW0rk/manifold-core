@@ -1,6 +1,9 @@
 @tool
 extends MeshInstance3D
-## Draws the planet's coarse drainage network (ManifoldWorld.planet_drainage).
+## Draws the planet's coarse drainage network: the one the last erosion bake's
+## landscape stage eroded (ManifoldWorld.planet_landscape), or with none, the
+## bare planet's (ManifoldWorld.planet_drainage, at this node's spacing and
+## jitter).
 ##
 ## Rivers: a flat ribbon from each node on dry ground to the node its water
 ## flows to, wherever at least min_area drains through it; wider and whiter
@@ -10,7 +13,8 @@ extends MeshInstance3D
 ## they aren't drawn; a lake drains out over the dry node on its rim where
 ## its outflow ribbon starts.
 ##
-## It rebuilds when the planet's parameters or erosion_sea_level change.
+## It rebuilds when the planet's parameters, erosion_sea_level or
+## erosion_standing_water change, and when an erosion bake lands.
 ## `--drainage` turns it on at startup, and N toggles it while playing.
 
 @export var world_path: NodePath
@@ -88,6 +92,7 @@ func _process(_delta: float) -> void:
 		_world = get_node_or_null(world_path)
 		if _world == null:
 			return
+		_world.erosion_baked.connect(func(): _stale = true)
 	if is_inside_tree() and _world.is_inside_tree():
 		global_transform = _world.global_transform
 	var inputs := _inputs_now()
@@ -99,13 +104,18 @@ func _process(_delta: float) -> void:
 
 func _inputs_now() -> Array:
 	return [_world.planet_radius, _world.planet_amplitude, _world.planet_frequency,
-			_world.planet_octaves, _world.planet_seed, _world.erosion_sea_level]
+			_world.planet_octaves, _world.planet_seed, _world.erosion_sea_level,
+			_world.erosion_standing_water, _world.erosion]
 
 
 func _build(inputs: Array) -> void:
 	_stale = false
 	_inputs = inputs
-	_network = _world.planet_drainage(spacing, jitter, jitter_seed)
+	_network = _world.planet_landscape()
+	var which := "eroded"
+	if _network.is_empty():
+		_network = _world.planet_drainage(spacing, jitter, jitter_seed)
+		which = "bare"
 	if _network.is_empty():
 		mesh = null
 		return
@@ -122,8 +132,8 @@ func _build(inputs: Array) -> void:
 			sea += areas[i]
 		elif levels[i] > heights[i]:
 			lake += areas[i]
-	print("drainage: %d nodes %.1f m apart in %.0f ms; %.1f%% sea, %.1f%% lakes" % [
-		areas.size(), _network["spacing"], _network["ms"], 100.0 * sea / total, 100.0 * lake / total])
+	print("drainage (%s): %d nodes %.1f m apart in %.0f ms; %.1f%% sea, %.1f%% lakes" % [
+		which, areas.size(), _network["spacing"], _network["ms"], 100.0 * sea / total, 100.0 * lake / total])
 	_make_mesh()
 
 
