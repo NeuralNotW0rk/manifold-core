@@ -226,22 +226,9 @@ std::vector<float> drainageArea(const Routing& w, const std::vector<float>& area
 
 float coarsePlanetHeight(const sde::SdePlanet& planet, sde::float3 dir, float spacing)
 {
-    // The noise of sdePlanetHeight (keep the two in step), with each octave
-    // finer than two spacings replaced by value noise's mean.
-    const sde::float3 q = dir * planet.radius;
-    const float finest = 0.5f / spacing;
-    float sum = 0.0f;
-    float norm = 0.0f;
-    float amp = 0.5f;
-    float freq = planet.frequency;
-    for (uint32_t i = 0; i < planet.octaves; i++) {
-        sum += amp * (freq <= finest ? sde::sdeValueNoise(q * freq, planet.seed + i * 1013u) : 0.5f);
-        norm += amp;
-        amp *= 0.5f;
-        freq *= 2.0f;
-    }
-    const float n = sum / std::max(norm, 0.000001f);
-    return planet.amplitude * n * n;
+    // Octaves finer than two spacings (a wavelength the network can't
+    // resolve) left out.
+    return sde::sdePlanetShape(planet, dir, 0.5f / spacing);
 }
 
 namespace {

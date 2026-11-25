@@ -250,9 +250,12 @@ int conservativeViolations(const mf_context* ctx, Vec3 center, float halfSize, i
     for (int i = 0; i < points; ++i) {
         const Vec3 p = center + Vec3{rng.signedNext(), rng.signedNext(), rng.signedNext()} * halfSize;
         const float d = sde(ctx, p);
+        // Within a millimetre of the surface, floats 5 km out from the
+        // planet's centre (half a millimetre apart) can't tell sides apart.
+        const bool resolved = std::fabs(d) >= 1e-3f;
         for (int j = 0; j < 16; ++j) {
             const float dq = sde(ctx, p + rng.direction() * (std::fabs(d) * 0.999f * rng.next()));
-            if ((d > 0.0f && dq < 0.0f) || (d < 0.0f && dq > 0.0f))
+            if (resolved && ((d > 0.0f && dq < 0.0f) || (d < 0.0f && dq > 0.0f)))
                 ++violations;
         }
     }

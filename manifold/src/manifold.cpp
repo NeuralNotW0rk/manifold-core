@@ -1721,7 +1721,7 @@ void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params)
     mf_default_erosion_params(&out_params->droplets);
     out_params->droplets.droplets = 6u * 1024u * 1024u;
     mf_default_thermal_params(&out_params->thermal);
-    out_params->sea_level = 40.0f; // about 9% sea, in patches, on the default planet
+    out_params->sea_level = 40.0f; // about 4% sea, in the default planet's lowest hollows
     out_params->outlet_incision = 8.0f;
     out_params->stream_power = 1.0f;
     out_params->river_area = 250000.0f;

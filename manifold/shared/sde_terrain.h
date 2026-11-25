@@ -51,12 +51,16 @@ SDE_FN uint sdeHash(uint x)
     return x;
 }
 
+// A hash of an integer lattice point.
+SDE_FN uint sdeLatticeHash(int ix, int iy, int iz, uint seed)
+{
+    return sdeHash(uint(ix) * 0x8da6b343u ^ uint(iy) * 0xd8163841u ^ uint(iz) * 0xcb1ab31fu ^ seed * 0x165667b1u);
+}
+
 // Random value in [0, 1) for an integer lattice point.
 SDE_FN float sdeLattice(int ix, int iy, int iz, uint seed)
 {
-    uint h = sdeHash(uint(ix) * 0x8da6b343u ^ uint(iy) * 0xd8163841u ^ uint(iz) * 0xcb1ab31fu
-                     ^ seed * 0x165667b1u);
-    return float(h & 0x00ffffffu) / 16777216.0f;
+    return float(sdeLatticeHash(ix, iy, iz, seed) & 0x00ffffffu) / 16777216.0f;
 }
 
 // Quintic fade keeps normals continuous across cells.
@@ -65,6 +69,10 @@ SDE_FN float sdeFade(float t)
     return t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
 }
 
+// Value noise: random values at the lattice points, blended between. Its
+// shapes line up with the lattice's axes (flat spots at the points, creases
+// along the lines between), so the terrain uses gradient noise; the water's
+// ripples, too small to show it, still use this.
 SDE_FN float sdeValueNoise(float3 p, uint seed)
 {
     float fx = floor(p.x);
@@ -81,6 +89,54 @@ SDE_FN float sdeValueNoise(float3 p, uint seed)
     float x01 = lerp(sdeLattice(ix, iy, iz + 1, seed), sdeLattice(ix + 1, iy, iz + 1, seed), ux);
     float x11 = lerp(sdeLattice(ix, iy + 1, iz + 1, seed), sdeLattice(ix + 1, iy + 1, iz + 1, seed), ux);
     return lerp(lerp(x00, x10, uy), lerp(x01, x11, uy), uz);
+}
+
+// One of the 12 directions to a cube's edge midpoints, picked by hash h,
+// dotted with (x, y, z): Perlin's "improved noise" gradients.
+SDE_FN float sdeGradient(uint h, float x, float y, float z)
+{
+    uint k = h % 12u;
+    uint pair = k / 4u; // 0: x and y, 1: x and z, 2: y and z
+    float u = pair < 2u ? x : y;
+    float v = pair == 0u ? y : z;
+    return ((k & 1u) != 0u ? -u : u) + ((k & 2u) != 0u ? -v : v);
+}
+
+// Gradient (Perlin) noise in about [-1, 1], 0 at every lattice point: a
+// random slope at each point, blended between. Unlike value noise it has no
+// flat spots at the points, so its shapes hardly show the lattice.
+SDE_FN float sdeGradientNoise(float3 p, uint seed)
+{
+    float fx = floor(p.x);
+    float fy = floor(p.y);
+    float fz = floor(p.z);
+    int ix = int(fx);
+    int iy = int(fy);
+    int iz = int(fz);
+    float x = p.x - fx;
+    float y = p.y - fy;
+    float z = p.z - fz;
+    float ux = sdeFade(x);
+    float uy = sdeFade(y);
+    float uz = sdeFade(z);
+    float n000 = sdeGradient(sdeLatticeHash(ix, iy, iz, seed), x, y, z);
+    float n100 = sdeGradient(sdeLatticeHash(ix + 1, iy, iz, seed), x - 1.0f, y, z);
+    float n010 = sdeGradient(sdeLatticeHash(ix, iy + 1, iz, seed), x, y - 1.0f, z);
+    float n110 = sdeGradient(sdeLatticeHash(ix + 1, iy + 1, iz, seed), x - 1.0f, y - 1.0f, z);
+    float n001 = sdeGradient(sdeLatticeHash(ix, iy, iz + 1, seed), x, y, z - 1.0f);
+    float n101 = sdeGradient(sdeLatticeHash(ix + 1, iy, iz + 1, seed), x - 1.0f, y, z - 1.0f);
+    float n011 = sdeGradient(sdeLatticeHash(ix, iy + 1, iz + 1, seed), x, y - 1.0f, z - 1.0f);
+    float n111 = sdeGradient(sdeLatticeHash(ix + 1, iy + 1, iz + 1, seed), x - 1.0f, y - 1.0f, z - 1.0f);
+    float y0 = lerp(lerp(n000, n100, ux), lerp(n010, n110, ux), uy);
+    float y1 = lerp(lerp(n001, n101, ux), lerp(n011, n111, ux), uy);
+    return lerp(y0, y1, uz);
+}
+
+// A fixed rotation (orthonormal, about no axis the lattice favours).
+SDE_FN float3 sdeTurn(float3 p)
+{
+    return float3(0.80f * p.y + 0.60f * p.z, -0.80f * p.x + 0.36f * p.y - 0.48f * p.z,
+                  -0.60f * p.x - 0.48f * p.y + 0.64f * p.z);
 }
 
 // Cube-sphere addressing, shared with mf_erode_planet (manifold.h). A unit
@@ -154,32 +210,50 @@ SDE_FN float sdePlanetErosion(SdePlanet planet, float3 dir)
 }
 #endif
 
-// Fractal value noise in about [0, 1] (octaves halving in weight and
-// doubling in frequency), first octave at freq per metre.
-SDE_FN float sdeFbm(float3 q, float freq, uint octaves, uint seed)
+// How far fractal gradient noise is spread around 0.5 (see sdeFbm). Gradient
+// noise is steeper than value noise for the same spread (it has no flat
+// spots), so this halves it: slopes then match the value noise the terrain
+// had before (and kSdeStepScale was set for), with heights spread about
+// 30% less.
+SDE_CONST float kSdeFbmSpread = 0.5f;
+
+// Fractal gradient noise in [0, 1] (octaves halving in weight and doubling
+// in frequency), first octave at freq per metre. Each octave is turned
+// against the last (sdeTurn), so their lattices don't line up into a grid.
+// Octaves finer than finest per metre are left out (at their mean), for
+// callers that can't resolve them.
+SDE_FN float sdeFbm(float3 q, float freq, uint octaves, uint seed, float finest)
 {
     float sum = 0.0f;
     float norm = 0.0f;
     float amp = 0.5f;
     for (uint i = 0u; i < octaves; i++)
     {
-        sum += amp * sdeValueNoise(q * freq, seed + i * 1013u);
+        q = sdeTurn(q);
+        if (freq <= finest)
+            sum += amp * sdeGradientNoise(q * freq, seed + i * 1013u);
         norm += amp;
         amp *= 0.5f;
         freq *= 2.0f;
     }
-    return sum / max(norm, 0.000001f);
+    return clamp(0.5f + kSdeFbmSpread * sum / max(norm, 0.000001f), 0.0f, 1.0f);
+}
+
+// The planet's noise at a unit direction, in [0, amplitude], with octaves
+// finer than finest per metre left out. Noise is sampled on the base
+// sphere, so frequency is per metre of ground rather than per radian.
+// Squaring it flattens valleys and sharpens peaks.
+SDE_FN float sdePlanetShape(SdePlanet planet, float3 dir, float finest)
+{
+    float n = sdeFbm(dir * planet.radius, planet.frequency, planet.octaves, planet.seed, finest);
+    return planet.amplitude * n * n;
 }
 
 // Terrain height above planet.radius for a unit direction from the center,
-// in [0, amplitude]. Noise is sampled on the base sphere, so frequency is per
-// metre of ground rather than per radian. Squaring the noise flattens
-// valleys and sharpens peaks.
+// in [0, amplitude]: the noise, and any baked erosion.
 SDE_FN float sdePlanetHeight(SdePlanet planet, float3 dir)
 {
-    float3 q = dir * planet.radius;
-    float n = sdeFbm(q, planet.frequency, planet.octaves, planet.seed);
-    float h = planet.amplitude * n * n;
+    float h = sdePlanetShape(planet, dir, 3.0e38f);
 #ifdef SDE_PLANET_EROSION
     // Clamped so the terrain stays in the shell sdePlanet's bounds assume.
     h = clamp(h + sdePlanetErosion(planet, dir), 0.0f, planet.amplitude);
