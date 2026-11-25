@@ -17,6 +17,7 @@ struct PlanetBake {
     std::vector<float> drainage;    // square metres draining through each texel
     std::vector<uint32_t> drainsTo; // next texel towards the sea; UINT32_MAX at sea
     std::shared_ptr<const DrainageNetwork> landscape; // the landscape stage's network; null if it didn't run
+    mf_planet_erosion_timing timing{};
 };
 
 // Erodes the planet's noise over a cube-sphere of 6 faces of

@@ -2098,6 +2098,25 @@ void testThermal()
     EXPECT(mf_erode_thermal(&p, n, n, c.data(), nullptr) == MF_OK);
     EXPECT(std::memcmp(b.data(), c.data(), cells * sizeof(float)) == 0);
 
+    // The same in every direction: a plane over talus sheds as much facing
+    // along the grid as facing between its axes and diagonals (testing each
+    // of the 8 neighbours against talus let the latter stand 8% steeper,
+    // carving facets along the grid).
+    auto shed = [&](float angle) {
+        std::vector<float> slope(cells), out(cells, 0.0f);
+        for (uint32_t y = 0; y < n; ++y)
+            for (uint32_t x = 0; x < n; ++x)
+                slope[size_t(y) * n + x] =
+                    (float(x) * std::cos(angle) + float(y) * std::sin(angle)) * 1.0f * p.cell_size;
+        mf_thermal_params once = p;
+        once.iterations = 1;
+        EXPECT(mf_erode_thermal(&once, n, n, slope.data(), out.data()) == MF_OK);
+        return out[size_t(n / 2) * n + n / 2];
+    };
+    const float along = shed(3.14159265f);           // falling towards -x
+    const float between = shed(3.14159265f + 0.3927f); // 22.5 degrees off it
+    EXPECT(along > 0.0f && std::fabs(between / along - 1.0f) < 0.01f);
+
     // Rejects.
     mf_thermal_params bad = p;
     bad.rate = 0.0f;

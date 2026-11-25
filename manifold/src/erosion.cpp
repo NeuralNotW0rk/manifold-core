@@ -17,6 +17,7 @@
 #include "sde/sde_cpu.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -520,20 +521,22 @@ void runDroplets(const Grid& g, const mf_erosion_params& p, float* heights, cons
     }
 }
 
+// Thermal erosion, the same in every direction. A cell's slope is the
+// steepest way down along x and along y combined (the upwind estimate:
+// exact for a plane at any angle, and a spike above all four neighbours
+// still reads steep), so slopes hold at talus whichever way they face, and
+// a cone slumps round, not into the octagon that comparing each of the 8
+// neighbours against talus on its own makes (it lets slopes between the
+// grid's directions stand up to 8% steeper, which carves facets and
+// terraces along them). What's over talus moves downhill, split between
+// the x and y neighbours below by how steeply each way falls, so it goes
+// down the true slope. Neighbours erosion may not change (a tile's border)
+// count as no lower and get nothing.
 template <class Grid>
 void runThermal(const Grid& g, int faces, int w, int h, const mf_thermal_params& p, float* heights,
                 float* moved)
 {
-    struct Neighbour {
-        int dx, dy;
-        float limit; // height difference talus allows over this distance
-    };
-    const float diag = p.cell_size * 1.41421356f;
-    const Neighbour nb[8] = {
-        {-1, -1, p.talus * diag}, {0, -1, p.talus * p.cell_size}, {1, -1, p.talus * diag},
-        {-1, 0, p.talus * p.cell_size}, {1, 0, p.talus * p.cell_size},
-        {-1, 1, p.talus * diag}, {0, 1, p.talus * p.cell_size}, {1, 1, p.talus * diag},
-    };
+    const float inv = 1.0f / p.cell_size;
     const size_t cells = size_t(faces) * size_t(w) * size_t(h);
     std::vector<float> snapshot(cells);
     for (uint32_t it = 0; it < p.iterations; ++it) {
@@ -546,33 +549,42 @@ void runThermal(const Grid& g, int faces, int w, int h, const mf_thermal_params&
                         continue;
                     const size_t i = g.cell(f, x, y);
                     const float hi = snapshot[i];
-                    size_t to[8];
-                    float excess[8];
-                    float sum = 0.0f;
-                    float most = 0.0f;
-                    for (int k = 0; k < 8; ++k) {
-                        const int nx = x + nb[k].dx;
-                        const int ny = y + nb[k].dy;
+                    // Drops (slopes, m/m) to the neighbours at -x, +x, -y, +y.
+                    const int dx[4] = {-1, 1, 0, 0};
+                    const int dy[4] = {0, 0, -1, 1};
+                    size_t to[4];
+                    float drop[4];
+                    for (int k = 0; k < 4; ++k) {
+                        const int nx = x + dx[k];
+                        const int ny = y + dy[k];
                         to[k] = g.cell(f, nx, ny);
-                        const float e = g.writable(f, nx, ny) && to[k] != i
-                                            ? hi - snapshot[to[k]] - nb[k].limit
-                                            : 0.0f;
-                        excess[k] = e > 0.0f ? e : 0.0f;
-                        sum += excess[k];
-                        most = std::fmax(most, excess[k]);
+                        const float d = g.writable(f, nx, ny) && to[k] != i ? (hi - snapshot[to[k]]) * inv : 0.0f;
+                        drop[k] = d > 0.0f ? d : 0.0f;
                     }
-                    if (!(sum > 0.0f))
+                    const float gx = std::fmax(drop[0], drop[1]);
+                    const float gy = std::fmax(drop[2], drop[3]);
+                    const float slope = std::sqrt(gx * gx + gy * gy);
+                    if (!(slope > p.talus))
                         continue;
-                    // Half the steepest excess evens that pair; less keeps
-                    // cells shedding to several neighbours at once from
-                    // overshooting.
-                    const float amount = p.rate * 0.5f * most;
+                    // Half the excess height over a cell's width, as for a
+                    // pair of cells evening out; rate scales it.
+                    const float amount = p.rate * 0.5f * (slope - p.talus) * p.cell_size;
+                    // Shares: x and y by their slopes, then each between its
+                    // two sides by how far each falls.
+                    float share[4];
+                    const float sx = drop[0] + drop[1];
+                    const float sy = drop[2] + drop[3];
+                    const float axes = gx + gy;
+                    share[0] = sx > 0.0f ? gx / axes * drop[0] / sx : 0.0f;
+                    share[1] = sx > 0.0f ? gx / axes * drop[1] / sx : 0.0f;
+                    share[2] = sy > 0.0f ? gy / axes * drop[2] / sy : 0.0f;
+                    share[3] = sy > 0.0f ? gy / axes * drop[3] / sy : 0.0f;
                     heights[i] -= amount;
                     if (moved)
                         moved[i] += amount;
-                    for (int k = 0; k < 8; ++k)
-                        if (excess[k] > 0.0f)
-                            heights[to[k]] += amount * excess[k] / sum;
+                    for (int k = 0; k < 4; ++k)
+                        if (share[k] > 0.0f)
+                            heights[to[k]] += amount * share[k];
                     any = true;
                 }
             }
@@ -636,6 +648,16 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
     bare.erosion = nullptr;
     bare.erosionSize = 0u;
     const size_t cells = size_t(6) * n * n;
+    PlanetBake bake;
+    mf_planet_erosion_timing& time = bake.timing;
+    const auto began = std::chrono::steady_clock::now();
+    auto mark = began;
+    // Adds the time since the last lap to slot.
+    auto lap = [&](float& slot) {
+        const auto now = std::chrono::steady_clock::now();
+        slot += std::chrono::duration<float, std::milli>(now - mark).count();
+        mark = now;
+    };
     std::vector<float> before(cells);
     for (int f = 0; f < 6; ++f)
         for (uint32_t y = 0; y < n; ++y)
@@ -650,14 +672,15 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
     const float cell = planet.radius * 1.57079633f / float(n);
     std::vector<float> heights = before;
     const bool standing = params.standing_water != 0;
+    lap(time.sample_ms);
 
-    PlanetBake bake;
     // The landscape stage first: the coarse network erodes, and what it
     // took off (or laid down) is spread over the texels smoothly, so the
     // fine noise rides on the new valleys.
     if (params.landscape.duration > 0.0f) {
         auto net = std::make_shared<DrainageNetwork>(
             evolveLandscape(bare, params.landscape, standing, params.sea_level));
+        lap(time.landscape_ms);
         std::vector<float> change(net->heights.size());
         for (size_t i = 0; i < change.size(); ++i)
             change[i] = net->heights[i] - net->initial[i];
@@ -669,6 +692,7 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
                     heights[g.index(f, int(x), int(y))] += sample(d * (1.0f / sde::length(d)), change);
                 }
         bake.landscape = std::move(net);
+        lap(time.blend_ms);
     }
 
     // Outlets are never cut deeper than outlet_incision under the ground
@@ -689,11 +713,13 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
     slump.iterations = kBreachSlumps;
     slump.talus = std::fmin(slump.talus, kBankTalus);
     auto settle = [&] {
+        lap(time.finish_ms); // whatever ran since the last lap outside a stage
         Water w = flood(g, heights, params.sea_level, standing);
         if (!floor.empty() && breach(w, floor, heights)) {
             runThermal(g, 6, int(n), int(n), slump, heights.data(), nullptr);
             w = flood(g, heights, params.sea_level, standing);
         }
+        lap(time.flood_ms);
         return w;
     };
 
@@ -706,17 +732,20 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
             streamPower(g, water, drainage(water, texelArea), params.stream_power / float(params.passes), cell,
                         params.river_area * kChannelShare, heights);
             runThermal(g, 6, int(n), int(n), slump, heights.data(), nullptr);
+            lap(time.stream_ms);
         }
         mf_erosion_params d = params.droplets;
         d.cell_size = cell;
         d.droplets = params.droplets.droplets / params.passes + (pass < params.droplets.droplets % params.passes);
         d.seed = params.droplets.seed + pass * 7919u;
         runDroplets(g, d, heights.data(), {nullptr, nullptr, nullptr}, standing ? &water : nullptr);
+        lap(time.droplet_ms);
         mf_thermal_params t = params.thermal;
         t.cell_size = cell;
         t.iterations = params.thermal.iterations / params.passes + (pass < params.thermal.iterations % params.passes);
         if (t.iterations > 0)
             runThermal(g, 6, int(n), int(n), t, heights.data(), nullptr);
+        lap(time.thermal_ms);
     }
     Water water = settle();
     bake.drainage = drainage(water, texelArea);
@@ -759,6 +788,8 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
     for (size_t i = 0; i < cells; ++i)
         heights[i] -= before[i];
     bake.offsets = std::move(heights);
+    lap(time.finish_ms);
+    time.total_ms = std::chrono::duration<float, std::milli>(mark - began).count();
     return bake;
 }
 

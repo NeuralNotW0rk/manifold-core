@@ -95,6 +95,7 @@ struct mf_context {
     std::vector<float> drainage;
     std::vector<uint32_t> drainsTo;
     std::shared_ptr<const mf_drainage> landscape; // mf_erode_planet's landscape network; null for none
+    mf_planet_erosion_timing timing{};            // mf_erode_planet's last
     std::vector<mf_carve> carves;
     CarveGrid grid;
     Fractal fractal;
@@ -1737,6 +1738,7 @@ mf_result mf_erode_planet(mf_context* ctx, const mf_planet_erosion_params* param
     try {
         manifold::PlanetBake bake = manifold::bakePlanetErosion(ctx->planet, *params);
         ctx->landscape = bake.landscape ? std::make_shared<const mf_drainage>(*bake.landscape) : nullptr;
+        ctx->timing = bake.timing;
         ctx->erosion = std::move(bake.offsets);
         ctx->water = std::move(bake.water);
         ctx->waterKinds = std::move(bake.kinds);
@@ -1881,6 +1883,14 @@ mf_result mf_drainage_get(const mf_drainage* drainage, mf_drainage_view* out_vie
     out_view->triangle_count = uint32_t(n.mesh.triangles.size() / 3);
     out_view->triangles = n.mesh.triangles.data();
     out_view->initial_heights = n.initial.data();
+    return MF_OK;
+}
+
+mf_result mf_get_planet_erosion_timing(const mf_context* ctx, mf_planet_erosion_timing* out_timing)
+{
+    if (!ctx || !out_timing)
+        return MF_ERROR_INVALID_ARGUMENT;
+    *out_timing = ctx->timing;
     return MF_OK;
 }
 

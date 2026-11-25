@@ -475,9 +475,12 @@ MF_API void mf_default_erosion_params(mf_erosion_params* out_params);
 MF_API mf_result mf_erode_droplets(const mf_erosion_params* params, uint32_t width, uint32_t height,
                                    float* heights, const mf_erosion_maps* out_maps);
 
-/* Thermal erosion: wherever ground is steeper than talus towards any of
- * its 8 neighbours, rate of half the steepest excess slides downhill, split
- * between the neighbours by how far each is over. Every cell moves from
+/* Thermal erosion: wherever ground is steeper than talus, rate of half the
+ * excess (over a cell's width) slides downhill. A cell's slope is the
+ * steepest way down along x and along y combined, which is exact for a
+ * plane facing any way, so slopes hold at talus in every direction and
+ * leave no facets along the grid; what moves is split between the x and y
+ * neighbours below by how steeply each way falls. Every cell moves from
  * the same snapshot, so the result doesn't depend on order. Slopes at or
  * under talus never change. */
 typedef struct mf_thermal_params {
@@ -609,6 +612,19 @@ typedef struct mf_planet_erosion_view {
     const uint32_t* drains_to;
 } mf_planet_erosion_view;
 
+/* Where the last mf_erode_planet's time went, in milliseconds. */
+typedef struct mf_planet_erosion_timing {
+    float total_ms;
+    float sample_ms;    /* the planet's noise at every texel */
+    float landscape_ms; /* the landscape stage, on its network */
+    float blend_ms;     /* the landscape's change spread over the texels */
+    float flood_ms;     /* routing water over the texels: each pass's flood, outlet cuts and the last */
+    float stream_ms;    /* stream power and slumping its channels' banks */
+    float droplet_ms;
+    float thermal_ms;
+    float finish_ms;    /* the water mask, river beds and the rest */
+} mf_planet_erosion_timing;
+
 /* resolution 1024 (about 7.7 m texels on the default planet), 4 passes, one
  * droplet per texel, sea level 40 m, outlets cut up to 8 m, stream power
  * 1, rivers from 0.25 km^2 drained and 0.3 m deep there, standing water
@@ -633,6 +649,9 @@ MF_API mf_result mf_set_planet_water(mf_context* ctx, uint32_t resolution, const
  * mf_clear_planet_erosion, mf_set_planet_erosion, mf_set_planet_water or
  * mf_set_planet_params. */
 MF_API mf_result mf_get_planet_erosion(const mf_context* ctx, mf_planet_erosion_view* out_view);
+/* The last mf_erode_planet's timing; all zeros if none ran on this context
+ * (or the one it was cloned from). */
+MF_API mf_result mf_get_planet_erosion_timing(const mf_context* ctx, mf_planet_erosion_timing* out_timing);
 
 /* The planet's coarse drainage network: where water stands and where it
  * flows at the scale of hundreds of metres to kilometres. It doesn't change

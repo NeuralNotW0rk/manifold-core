@@ -237,6 +237,7 @@ private:
         mf_planet_erosion_params params{};
         bool ok = false;
         float ms = 0.0f;
+        float water_ms = 0.0f; // water_for_drawing's share of ms
         WaterDrawing water; // as drawn (water_for_drawing); empty for none
         ~ErosionJob() { mf_destroy(context); }
     };

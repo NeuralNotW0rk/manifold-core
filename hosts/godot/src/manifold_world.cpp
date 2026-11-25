@@ -951,8 +951,11 @@ void ManifoldWorld::run_erosion_job()
     ErosionJob& job = *erosion_job_;
     const auto start = std::chrono::steady_clock::now();
     job.ok = mf_erode_planet(job.context, &job.params) == MF_OK;
-    if (job.ok)
+    if (job.ok) {
+        const auto baked = std::chrono::steady_clock::now();
         job.water = water_for_drawing(job.context);
+        job.water_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - baked).count();
+    }
     job.ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
     callable_mp(this, &ManifoldWorld::finish_erosion).call_deferred();
 }
@@ -993,13 +996,27 @@ void ManifoldWorld::finish_erosion()
         godot::UtilityFunctions::push_error("ManifoldWorld: mf_set_planet_erosion failed");
         return;
     }
+    const auto installing = std::chrono::steady_clock::now();
     last_erosion_ms_ = job->ms;
     mf_drainage_view landscape{};
     mf_get_planet_landscape(job->context, &landscape);
     landscape_ = landscape.node_count ? drainage_dictionary(landscape) : godot::Dictionary();
-    godot::UtilityFunctions::print("Manifold erosion: ", int64_t(view.resolution), "^2 texels per face in ",
-                                   int64_t(job->ms), " ms");
     upload_erosion(job->water);
+    // Where the time went, so slow stages show (mf_planet_erosion_timing).
+    mf_planet_erosion_timing t{};
+    mf_get_planet_erosion_timing(job->context, &t);
+    const float install_ms =
+        std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - installing).count();
+    godot::UtilityFunctions::print(godot::String("Manifold erosion: {0}^2 texels per face in {1} ms: noise {2}, "
+                                                 "landscape {3} + blend {4}, floods {5}, stream power {6}, "
+                                                 "droplets {7}, slumping {8}, finish {9}; water for drawing {10}, "
+                                                 "install {11} ms")
+                                       .format(godot::Array::make(int64_t(view.resolution), int64_t(job->ms),
+                                                                  int64_t(t.sample_ms), int64_t(t.landscape_ms),
+                                                                  int64_t(t.blend_ms), int64_t(t.flood_ms),
+                                                                  int64_t(t.stream_ms), int64_t(t.droplet_ms),
+                                                                  int64_t(t.thermal_ms), int64_t(t.finish_ms),
+                                                                  int64_t(job->water_ms), int64_t(install_ms))));
     ++world_version_;
     dirty_ = true;
     has_mesh_ = false; // remesh now, not when the viewer next moves
