@@ -1898,6 +1898,31 @@ mf_result mf_drainage_get(const mf_drainage* drainage, mf_drainage_view* out_vie
     return MF_OK;
 }
 
+mf_result mf_planet_noise_below(const mf_context* ctx, const float* dirs_xyz, uint32_t count, float finest,
+                                float* out_heights)
+{
+    if (!ctx || (count > 0 && (!dirs_xyz || !out_heights)) || !(finest > 0.0f))
+        return MF_ERROR_INVALID_ARGUMENT;
+    for (uint32_t i = 0; i < count; ++i) {
+        const float3 d(dirs_xyz[i * 3], dirs_xyz[i * 3 + 1], dirs_xyz[i * 3 + 2]);
+        const float len = std::sqrt(manifold::sde::dot(d, d));
+        if (!(len > 0.0f) || !isFinite(len))
+            return MF_ERROR_INVALID_ARGUMENT;
+    }
+    auto heights = [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            const float3 d(dirs_xyz[i * 3], dirs_xyz[i * 3 + 1], dirs_xyz[i * 3 + 2]);
+            out_heights[i] = manifold::sde::sdePlanetShape(
+                ctx->planet, d * (1.0f / std::sqrt(manifold::sde::dot(d, d))), finest);
+        }
+    };
+    if (count >= 16384u)
+        manifold::parallelRanges(count, heights);
+    else
+        heights(0, count);
+    return MF_OK;
+}
+
 mf_result mf_erode_tile(const mf_planet_erosion_params* params, uint32_t size, float cell_size, float* heights,
                         float* out_water_levels, uint8_t* out_water_kinds, float* out_drainage,
                         mf_planet_erosion_timing* out_timing)

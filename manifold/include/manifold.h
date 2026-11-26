@@ -428,6 +428,11 @@ MF_API mf_result mf_get_carve_grid(const mf_context* ctx, mf_carve_grid* out_gri
  * Erosion tiles sample it for their input. */
 MF_API mf_result mf_planet_heights(const mf_context* ctx, const float* dirs_xyz, uint32_t count,
                                    float* out_heights);
+/* As mf_planet_heights, but the planet's noise alone (no erosion), with
+ * the octaves finer than finest cycles per metre left out (at their
+ * mean): the terrain as a grid that can't hold them sees it. */
+MF_API mf_result mf_planet_noise_below(const mf_context* ctx, const float* dirs_xyz, uint32_t count, float finest,
+                                       float* out_heights);
 
 /* Droplet hydraulic erosion (after Beyer 2015) over a square-celled
  * heightfield. Each droplet starts at a random point, runs downhill with

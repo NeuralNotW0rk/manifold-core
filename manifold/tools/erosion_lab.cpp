@@ -25,8 +25,15 @@
 // name: droplets (per cell), steps, capacity, erode, deposit, radius,
 // inertia, evaporation, gravity, talus, thermal (iterations), rate,
 // passes, sea, standing (0 or 1), incision, stream, river-area,
-// river-depth, smoothing, seed. --set applies to every run; --vary makes
-// one run per value, in order.
+// river-depth, smoothing, seed; and the lab's own:
+//   band  1 erodes the terrain with the octaves finer than two cells left
+//         out (what the grid can hold), and draws them back on top
+//         untouched; 0 erodes the terrain as sampled at each cell, as the
+//         planet bake does.
+//   draw  how the close-up blends erosion's change between cells: 0
+//         bilinear, as the GPU does now; 1 a cubic B-spline (smooth, no
+//         creases at cell edges, a little softer).
+// --set applies to every run; --vary makes one run per value, in order.
 #include "manifold.h"
 #include "png.h"
 
@@ -64,11 +71,19 @@ bool parseDir(const char* s, V3& out)
     return dot(out, out) > 0.0f;
 }
 
+// The lab's own settings (see above), and droplets per cell.
+struct LabSettings {
+    float dropletsPerCell = 1.0f;
+    float band = 0.0f;
+    float draw = 0.0f;
+};
+
 // Sets an erosion setting by name; false if there's no such name.
-// droplets is per cell of the tile.
-bool setParam(mf_planet_erosion_params& p, float& dropletsPerCell, const std::string& name, float v)
+bool setParam(mf_planet_erosion_params& p, LabSettings& lab, const std::string& name, float v)
 {
-    if (name == "droplets") dropletsPerCell = v;
+    if (name == "droplets") lab.dropletsPerCell = v;
+    else if (name == "band") lab.band = v;
+    else if (name == "draw") lab.draw = v;
     else if (name == "steps") p.droplets.max_steps = uint32_t(v);
     else if (name == "capacity") p.droplets.capacity = v;
     else if (name == "erode") p.droplets.erode_rate = v;
@@ -130,6 +145,8 @@ float hillshade(const std::vector<float>& h, uint32_t n, uint32_t x, uint32_t y,
 
 struct Run {
     std::string label;
+    bool cubic = false;          // the close-up's blend (draw)
+    std::vector<float> input;    // what erosion started from
     std::vector<float> heights;  // after erosion (the bare tile for the first row)
     std::vector<float> water;    // levels; empty for the bare row
     std::vector<uint8_t> kinds;
@@ -150,17 +167,12 @@ int main(int argc, char** argv)
     float cell = pp.radius * 1.57079633f / 1024.0f; // the planet bake's texel at 1024
     mf_planet_erosion_params base;
     mf_default_planet_erosion_params(&base);
-    float dropletsPerCell = 1.0f;
-    bool bandLimit = false;
+    LabSettings labSet;
     std::string varyName;
     std::vector<float> varyValues;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
-        if (a == "--band-limit") {
-            bandLimit = true;
-            continue;
-        }
         const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
         if (!v) {
             std::fprintf(stderr, "missing value for %s\n", a.c_str());
@@ -184,14 +196,14 @@ int main(int argc, char** argv)
                 std::fprintf(stderr, "%s wants NAME=VALUE, got %s\n", a.c_str(), v);
                 return 2;
             }
-            float probe = dropletsPerCell;
+            LabSettings probe = labSet;
             mf_planet_erosion_params check = base;
             if (!setParam(check, probe, name, values[0])) {
                 std::fprintf(stderr, "no erosion setting called %s\n", name.c_str());
                 return 2;
             }
             if (a == "--set") {
-                setParam(base, dropletsPerCell, name, values[0]);
+                setParam(base, labSet, name, values[0]);
             } else {
                 varyName = name;
                 varyValues = values;
@@ -235,27 +247,22 @@ int main(int argc, char** argv)
     };
     const size_t cells = size_t(size) * size;
     const float half = 0.5f * float(size - 1);
-    std::vector<float> bare = sample(uint32_t(cells), [&](uint32_t i, float& ox, float& oy) {
+    const std::vector<float> bare = sample(uint32_t(cells), [&](uint32_t i, float& ox, float& oy) {
         ox = (float(i % size) - half) * cell;
         oy = (float(i / size) - half) * cell;
     });
-    // --band-limit: erode the terrain averaged over each cell (4 x 4
-    // samples, a box low-pass), so the octaves finer than a cell aren't in
-    // what erosion changes; drawn, they're still there, untouched.
-    if (bandLimit) {
-        const uint32_t k = 4;
-        const std::vector<float> sub = sample(uint32_t(cells * k * k), [&](uint32_t i, float& ox, float& oy) {
-            const uint32_t c = i / (k * k), s = i % (k * k);
-            ox = (float(c % size) - half + (float(s % k) + 0.5f) / float(k) - 0.5f) * cell;
-            oy = (float(c / size) - half + (float(s / k) + 0.5f) / float(k) - 0.5f) * cell;
-        });
-        for (size_t c = 0; c < cells; ++c) {
-            float sum = 0.0f;
-            for (uint32_t s = 0; s < k * k; ++s)
-                sum += sub[c * k * k + s];
-            bare[c] = sum / float(k * k);
+    // The same, with the octaves finer than two cells left out.
+    const std::vector<float> coarse = [&] {
+        std::vector<float> dirs(cells * 3), h(cells);
+        for (size_t i = 0; i < cells; ++i) {
+            const V3 p = c * pp.radius + t1 * ((float(i % size) - half) * cell) + t2 * ((float(i / size) - half) * cell);
+            dirs[i * 3] = p.x;
+            dirs[i * 3 + 1] = p.y;
+            dirs[i * 3 + 2] = p.z;
         }
-    }
+        mf_planet_noise_below(ctx, dirs.data(), uint32_t(cells), 0.5f / cell, h.data());
+        return h;
+    }();
     // The close-up: zoom cells from the middle, px pixels per cell.
     const uint32_t px = std::max(1u, size / zoom);
     const uint32_t zw = zoom * px;
@@ -266,26 +273,25 @@ int main(int argc, char** argv)
     });
     mf_destroy(ctx);
 
-    if (bandLimit)
-        std::printf("band-limited: erosion works on the terrain averaged over each cell\n");
     std::printf("tile %u x %u cells of %.2f m (%.1f km across), close-up %u cells; planet amplitude %.0f m, "
                 "frequency %g /m, %u octaves, seed %u\n",
                 size, size, cell, float(size) * cell * 1e-3f, zoom, pp.amplitude, pp.frequency, pp.octaves, pp.seed);
 
     std::vector<Run> runs;
-    runs.push_back({"bare", bare, {}, {}, {}, {}});
+    runs.push_back({"bare", false, bare, bare, {}, {}, {}, {}});
     for (float value : varyValues) {
         mf_planet_erosion_params p = base;
-        float perCell = dropletsPerCell;
+        LabSettings run = labSet;
         std::string label = "as set";
         if (!varyName.empty()) {
-            setParam(p, perCell, varyName, value);
+            setParam(p, run, varyName, value);
             char buf[64];
             std::snprintf(buf, sizeof buf, "%s=%g", varyName.c_str(), value);
             label = buf;
         }
-        p.droplets.droplets = uint32_t(std::lround(double(perCell) * double(cells)));
-        Run r{label, bare, std::vector<float>(cells), std::vector<uint8_t>(cells), std::vector<float>(cells), {}};
+        p.droplets.droplets = uint32_t(std::lround(double(run.dropletsPerCell) * double(cells)));
+        const std::vector<float>& input = run.band != 0.0f ? coarse : bare;
+        Run r{label, run.draw != 0.0f, input, input, std::vector<float>(cells), std::vector<uint8_t>(cells), std::vector<float>(cells), {}};
         if (mf_erode_tile(&p, size, cell, r.heights.data(), r.water.data(), r.kinds.data(), r.drainage.data(),
                           &r.timing) != MF_OK) {
             std::fprintf(stderr, "%s: mf_erode_tile rejected the settings\n", label.c_str());
@@ -299,7 +305,7 @@ int main(int argc, char** argv)
     for (size_t k = 1; k < runs.size(); ++k) {
         std::vector<float> d(cells);
         for (size_t i = 0; i < cells; ++i)
-            d[i] = std::fabs(runs[k].heights[i] - bare[i]);
+            d[i] = std::fabs(runs[k].heights[i] - runs[k].input[i]);
         std::nth_element(d.begin(), d.begin() + ptrdiff_t(cells * 99 / 100), d.end());
         changeScale = std::max(changeScale, d[cells * 99 / 100]);
     }
@@ -314,10 +320,10 @@ int main(int argc, char** argv)
         for (uint32_t y = 0; y < size; ++y)
             for (uint32_t x = 0; x < size; ++x) {
                 const size_t i = size_t(y) * size + x;
-                const float d = r.heights[i] - bare[i];
+                const float d = r.heights[i] - r.input[i];
                 moved += std::fabs(d);
                 if (x > 0 && y > 0 && x + 1 < size && y + 1 < size) {
-                    auto ch = [&](size_t j) { return r.heights[j] - bare[j]; };
+                    auto ch = [&](size_t j) { return r.heights[j] - r.input[j]; };
                     rough += std::fabs(d - 0.25f * (ch(i - 1) + ch(i + 1) + ch(i - size) + ch(i + size)));
                 }
                 river += r.kinds[i] == MF_WATER_RIVER;
@@ -349,18 +355,43 @@ int main(int argc, char** argv)
         // Erosion's change, at cells, for the close-up's bilinear blend.
         std::vector<float> change(cells);
         for (size_t i = 0; i < cells; ++i)
-            change[i] = r.heights[i] - bare[i];
+            change[i] = r.heights[i] - r.input[i];
+        // The tile as drawn: the exact terrain plus the change.
+        std::vector<float> drawn(cells);
+        for (size_t i = 0; i < cells; ++i)
+            drawn[i] = bare[i] + change[i];
         std::vector<float> close(size_t(zw) * zw);
         for (uint32_t y = 0; y < zw; ++y)
             for (uint32_t x = 0; x < zw; ++x) {
                 const float cx = z0 + (float(x) + 0.5f) / float(px) - 0.5f;
                 const float cy = z0 + (float(y) + 0.5f) / float(px) - 0.5f;
-                const uint32_t ix = std::min(uint32_t(std::max(cx, 0.0f)), size - 2);
-                const uint32_t iy = std::min(uint32_t(std::max(cy, 0.0f)), size - 2);
-                const float u = std::clamp(cx - float(ix), 0.0f, 1.0f), v = std::clamp(cy - float(iy), 0.0f, 1.0f);
-                auto at = [&](uint32_t xx, uint32_t yy) { return change[size_t(yy) * size + xx]; };
-                const float blended = (at(ix, iy) * (1 - u) + at(ix + 1, iy) * u) * (1 - v)
-                                    + (at(ix, iy + 1) * (1 - u) + at(ix + 1, iy + 1) * u) * v;
+                auto at = [&](int xx, int yy) {
+                    xx = std::clamp(xx, 0, int(size) - 1);
+                    yy = std::clamp(yy, 0, int(size) - 1);
+                    return change[size_t(yy) * size + size_t(xx)];
+                };
+                const int ix = int(std::floor(cx)), iy = int(std::floor(cy));
+                const float u = cx - float(ix), v = cy - float(iy);
+                float blended = 0.0f;
+                if (r.cubic) {
+                    // Uniform cubic B-spline weights over 4 x 4 cells.
+                    auto weights = [](float t, float w[4]) {
+                        const float s = 1.0f - t;
+                        w[0] = s * s * s / 6.0f;
+                        w[1] = (3.0f * t * t * t - 6.0f * t * t + 4.0f) / 6.0f;
+                        w[2] = (-3.0f * t * t * t + 3.0f * t * t + 3.0f * t + 1.0f) / 6.0f;
+                        w[3] = t * t * t / 6.0f;
+                    };
+                    float wx[4], wy[4];
+                    weights(u, wx);
+                    weights(v, wy);
+                    for (int j = 0; j < 4; ++j)
+                        for (int i = 0; i < 4; ++i)
+                            blended += wx[i] * wy[j] * at(ix - 1 + i, iy - 1 + j);
+                } else {
+                    blended = (at(ix, iy) * (1 - u) + at(ix + 1, iy) * u) * (1 - v)
+                            + (at(ix, iy + 1) * (1 - u) + at(ix + 1, iy + 1) * u) * v;
+                }
                 close[size_t(y) * zw + x] = fine[size_t(y) * zw + x] + blended;
             }
         for (uint32_t y = 0; y < panel; ++y)
@@ -369,7 +400,7 @@ int main(int argc, char** argv)
                 const uint32_t tx = std::min(size - 1, uint32_t(uint64_t(x) * size / panel));
                 const uint32_t ty = std::min(size - 1, uint32_t(uint64_t(y) * size / panel));
                 const size_t i = size_t(ty) * size + tx;
-                const float s = hillshade(r.heights, size, tx, ty, cell);
+                const float s = hillshade(drawn, size, tx, ty, cell);
                 put(x, oy + y, s, s, s);
                 const float cs = hillshade(close, zw, x, y, cell / float(px));
                 put(panel + x, oy + y, cs, cs, cs);
