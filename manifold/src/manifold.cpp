@@ -1730,6 +1730,7 @@ void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params)
     out_params->river_depth = 0.3f;
     out_params->standing_water = 1u;
     mf_default_landscape_params(&out_params->landscape);
+    out_params->smoothing = 1u;
 }
 
 mf_result mf_erode_planet(mf_context* ctx, const mf_planet_erosion_params* params)

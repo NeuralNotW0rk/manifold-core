@@ -657,7 +657,7 @@ bool isValid(const mf_planet_erosion_params& p, float radius)
     return p.resolution >= 2 && p.resolution <= 4096 && p.passes >= 1 && isValid(d) && isValid(t)
         && isFinite(p.sea_level) && p.outlet_incision >= 0.0f && isFinite(p.outlet_incision)
         && p.stream_power >= 0.0f && isFinite(p.stream_power) && p.river_area > 0.0f && isFinite(p.river_area)
-        && p.river_depth >= 0.0f && isFinite(p.river_depth) && p.standing_water <= 1u
+        && p.river_depth >= 0.0f && isFinite(p.river_depth) && p.standing_water <= 1u && p.smoothing <= 16u
         && isValid(p.landscape, radius);
 }
 
@@ -763,8 +763,17 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
             runThermal(g, 6, int(n), int(n), slump, heights.data(), nullptr);
             lap(time.stream_ms);
         }
+        // Droplets and slumping leave detail a texel across, which can't be
+        // drawn (bilinear blending makes it pyramids lined up on the grid),
+        // so what they change in a pass is blurred, smoothing passes of a
+        // 3x3 binomial kernel. Channels cut on purpose (outlets, stream
+        // power, river beds) aren't, so lakes stay drained and beds sharp.
+        const std::vector<float> unroughened = params.smoothing > 0 ? heights : std::vector<float>();
         mf_erosion_params d = params.droplets;
         d.cell_size = cell;
+        // A brush under two texels wide digs pits a texel across, which
+        // bilinear blending draws as pyramids lined up on the grid.
+        d.radius = std::fmax(d.radius, 2.0f * cell);
         d.droplets = params.droplets.droplets / params.passes + (pass < params.droplets.droplets % params.passes);
         d.seed = params.droplets.seed + pass * 7919u;
         runDroplets(g, d, heights.data(), {nullptr, nullptr, nullptr}, standing ? &water : nullptr);
@@ -774,6 +783,26 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
         t.iterations = params.thermal.iterations / params.passes + (pass < params.thermal.iterations % params.passes);
         if (t.iterations > 0)
             runThermal(g, 6, int(n), int(n), t, heights.data(), nullptr);
+        lap(time.thermal_ms);
+        for (uint32_t s = 0; s < params.smoothing; ++s) {
+            std::vector<float> change(cells);
+            for (size_t i = 0; i < cells; ++i)
+                change[i] = heights[i] - unroughened[i];
+            parallelRanges(size_t(6) * n, [&](size_t r0, size_t r1) {
+                for (size_t r = r0; r < r1; ++r) {
+                    const int f = int(r / n);
+                    const int y = int(r % n);
+                    for (int x = 0; x < int(n); ++x) {
+                        float sum = 0.0f;
+                        for (int dy = -1; dy <= 1; ++dy)
+                            for (int dx = -1; dx <= 1; ++dx)
+                                sum += change[g.cell(f, x + dx, y + dy)] * float((dx ? 1 : 2) * (dy ? 1 : 2));
+                        const size_t i = g.index(f, x, y);
+                        heights[i] = unroughened[i] + sum * (1.0f / 16.0f);
+                    }
+                }
+            });
+        }
         lap(time.thermal_ms);
     }
     Water water = settle();
@@ -794,7 +823,9 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
     // A river stepping diagonally would leave a ridge at the two other
     // corners of the step, between pools. The lower of them is cut too, its
     // surface the mean of the step's and as deep as the river upstream, so
-    // channels join edge to edge.
+    // channels join edge to edge. If its ground already lies lower than
+    // that bed would, the water there is only as deep as the river, over
+    // its own ground.
     for (size_t i = 0; i < cells; ++i) {
         const uint32_t r = water.down[i];
         if (bake.kinds[i] != MF_WATER_RIVER || r == kNone)
@@ -809,8 +840,10 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
             continue; // already joined
         const size_t o = heights[o1] <= heights[o2] ? o1 : o2;
         bake.kinds[o] = MF_WATER_RIVER;
+        const float depth = water.level[i] - heights[i];
         water.level[o] = 0.5f * (water.level[i] + water.level[r]);
-        heights[o] = std::fmin(heights[o], water.level[o] - (water.level[i] - heights[i]));
+        heights[o] = std::fmin(heights[o], water.level[o] - depth);
+        water.level[o] = std::fmin(water.level[o], heights[o] + depth);
     }
     bake.water = std::move(water.level);
     bake.drainsTo = std::move(water.down);

@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 13u
+#define MF_API_VERSION 14u
 
 typedef struct mf_context mf_context;
 
@@ -565,7 +565,8 @@ MF_API void mf_default_landscape_params(mf_landscape_params* out_params);
 typedef struct mf_planet_erosion_params {
     uint32_t resolution;        /* texels along each face edge; 2..4096 */
     uint32_t passes;            /* rounds of droplets then slumping; >= 1 */
-    mf_erosion_params droplets; /* droplets counts the whole planet; cell_size is ignored */
+    mf_erosion_params droplets; /* droplets counts the whole planet; cell_size is ignored, and
+                                   radius is at least two texels */
     mf_thermal_params thermal;  /* iterations count all passes; cell_size is ignored */
     float sea_level;            /* metres above the planet's radius */
     float outlet_incision;      /* metres; >= 0; 0 keeps every lake whole */
@@ -581,6 +582,12 @@ typedef struct mf_planet_erosion_params {
     /* Erosion at a second, coarser scale, run first (see
      * mf_landscape_params); landscape.duration 0 skips it. */
     mf_landscape_params landscape;
+    /* Passes of a 3x3 blur over what droplets and slumping change in each
+     * pass: detail a texel across would otherwise draw as pyramids lined up
+     * on the texel grid (the offsets are blended bilinearly). Channels cut
+     * on purpose (outlets, stream power, river beds) aren't blurred. 0
+     * keeps it as baked. */
+    uint32_t smoothing; /* 0..16 */
 } mf_planet_erosion_params;
 
 /* What a texel of the planet's water mask holds. */
@@ -628,8 +635,8 @@ typedef struct mf_planet_erosion_timing {
 /* resolution 1024 (about 7.7 m texels on the default planet), 4 passes, one
  * droplet per texel, sea level 40 m, outlets cut up to 8 m, stream power
  * 1, rivers from 0.25 km^2 drained and 0.3 m deep there, standing water
- * on, mf_default_landscape_params, the default droplet and thermal params
- * otherwise. */
+ * on, mf_default_landscape_params, one smoothing pass, the default droplet
+ * and thermal params otherwise. */
 MF_API void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params);
 /* Replaces any erosion with a new bake. Single-threaded and deterministic;
  * the defaults take about half a minute. */

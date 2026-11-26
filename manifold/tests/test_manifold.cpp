@@ -2538,6 +2538,36 @@ void testPlanetErosion()
         for (size_t i = 0; uv.water_levels && i < texels; ++i)
             uncutLake += uv.water_levels[i] != ep.sea_level && uv.water_levels[i] > ground[i] + 1e-3f;
         EXPECT(uncutLake > lake);
+        // Smoothing leaves less roughness a texel across (each offset's
+        // difference from the mean of its four neighbours) where droplets
+        // and slumping work: no channels, which aren't smoothed, and a
+        // talus low enough for slumping to act on 122 m texels.
+        auto roughness = [&](uint32_t smoothing) {
+            mf_planet_erosion_params s = ep;
+            s.smoothing = smoothing;
+            s.standing_water = 0;
+            s.stream_power = 0.0f;
+            s.river_depth = 0.0f;
+            s.thermal.talus = 0.05f;
+            EXPECT(mf_erode_planet(uncut, &s) == MF_OK);
+            mf_planet_erosion_view sv;
+            mf_get_planet_erosion(uncut, &sv);
+            const uint32_t m = sv.resolution;
+            double sum = 0.0;
+            for (uint32_t f = 0; f < 6; ++f)
+                for (uint32_t y = 1; y + 1 < m; ++y)
+                    for (uint32_t x = 1; x + 1 < m; ++x) {
+                        const float* o = sv.offsets + (size_t(f) * m + y) * m + x;
+                        sum += std::fabs(o[0] - 0.25f * (o[-1] + o[1] + o[-int(m)] + o[m]));
+                    }
+            return sum;
+        };
+        const double rough = roughness(0), smooth = roughness(1);
+        std::printf("planet erosion: texel roughness %.0f unsmoothed, %.0f with a smoothing pass\n", rough, smooth);
+        EXPECT(smooth < 0.7 * rough);
+        mf_planet_erosion_params tooMany = ep;
+        tooMany.smoothing = 17;
+        EXPECT(mf_erode_planet(uncut, &tooMany) == MF_ERROR_INVALID_ARGUMENT);
         // No ground under sea level: it drains somewhere all the same.
         keep.sea_level = -1.0f;
         EXPECT(mf_erode_planet(uncut, &keep) == MF_OK);
