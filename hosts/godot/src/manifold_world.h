@@ -169,6 +169,13 @@ public:
     // Texels along each cube face edge.
     void set_erosion_resolution(int texels);
     int get_erosion_resolution() const { return erosion_resolution_; }
+    // A quick bake at this resolution lands first whenever erosion bakes
+    // again, so a change shows in seconds; the full bake follows and
+    // replaces it. 0 (or not under erosion_resolution) bakes only the full.
+    void set_erosion_preview_resolution(int texels);
+    int get_erosion_preview_resolution() const { return erosion_preview_resolution_; }
+    // Whether the erosion drawn now is the preview, with the full bake to come.
+    bool is_erosion_preview() const { return erosion_preview_shown_; }
     // Droplets per texel over the whole bake.
     void set_erosion_droplets(float per_texel);
     float get_erosion_droplets() const { return erosion_droplets_; }
@@ -238,10 +245,12 @@ private:
         bool ok = false;
         float ms = 0.0f;
         float water_ms = 0.0f; // water_for_drawing's share of ms
+        bool preview = false;  // at erosion_preview_resolution, with the full bake to follow
         WaterDrawing water; // as drawn (water_for_drawing); empty for none
         ~ErosionJob() { mf_destroy(context); }
     };
-    void schedule_erosion();
+    // Bakes erosion again: the preview first unless full_only.
+    void schedule_erosion(bool full_only = false);
     void run_erosion_job(); // WorkerThreadPool entry point
     void finish_erosion();  // deferred to the main thread when the job ends
     void collect_erosion(bool wait);
@@ -289,6 +298,8 @@ private:
 
     bool erosion_ = false;
     int erosion_resolution_ = 1024;
+    int erosion_preview_resolution_ = 256;
+    bool erosion_preview_shown_ = false;
     float erosion_droplets_ = 1.0f;
     int erosion_seed_ = 1;
     float erosion_talus_ = 0.7f;

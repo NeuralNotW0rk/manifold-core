@@ -4,6 +4,7 @@
 
 #include "drainage.h"
 #include "erosion.h"
+#include "parallel.h"
 #include "sde/sde_cpu.h"
 
 #include <algorithm>
@@ -1835,8 +1836,18 @@ mf_result mf_planet_heights(const mf_context* ctx, const float* dirs_xyz, uint32
         const float len = std::sqrt(manifold::sde::dot(d, d));
         if (!(len > 0.0f) || !isFinite(len))
             return MF_ERROR_INVALID_ARGUMENT;
-        out_heights[i] = manifold::sde::sdePlanetHeight(ctx->planet, d * (1.0f / len));
     }
+    auto heights = [&](size_t begin, size_t end) {
+        for (size_t i = begin; i < end; ++i) {
+            const float3 d(dirs_xyz[i * 3], dirs_xyz[i * 3 + 1], dirs_xyz[i * 3 + 2]);
+            out_heights[i] = manifold::sde::sdePlanetHeight(ctx->planet, d * (1.0f / std::sqrt(manifold::sde::dot(d, d))));
+        }
+    };
+    // Big batches across the cores; small ones aren't worth the threads.
+    if (count >= 16384u)
+        manifold::parallelRanges(count, heights);
+    else
+        heights(0, count);
     return MF_OK;
 }
 

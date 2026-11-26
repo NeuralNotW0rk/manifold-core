@@ -900,7 +900,7 @@ void ManifoldWorld::set_raymarch_material(const godot::Ref<godot::ShaderMaterial
     }
 }
 
-void ManifoldWorld::schedule_erosion()
+void ManifoldWorld::schedule_erosion(bool full_only)
 {
     if (!context_ || !is_node_ready())
         return; // _ready bakes
@@ -915,6 +915,7 @@ void ManifoldWorld::schedule_erosion()
             return;
         mf_clear_planet_erosion(context_);
         landscape_.clear();
+        erosion_preview_shown_ = false;
         upload_erosion({});
         ++world_version_;
         dirty_ = true;
@@ -928,7 +929,8 @@ void ManifoldWorld::schedule_erosion()
         return;
     }
     mf_default_planet_erosion_params(&job->params);
-    const uint32_t n = uint32_t(erosion_resolution_);
+    job->preview = !full_only && erosion_preview_resolution_ > 0 && erosion_preview_resolution_ < erosion_resolution_;
+    const uint32_t n = uint32_t(job->preview ? erosion_preview_resolution_ : erosion_resolution_);
     job->params.resolution = n;
     job->params.droplets.droplets = uint32_t(std::fmin(double(erosion_droplets_) * 6.0 * n * n, 4.0e9));
     job->params.droplets.seed = uint32_t(erosion_seed_);
@@ -1007,7 +1009,8 @@ void ManifoldWorld::finish_erosion()
     mf_get_planet_erosion_timing(job->context, &t);
     const float install_ms =
         std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - installing).count();
-    godot::UtilityFunctions::print(godot::String("Manifold erosion: {0}^2 texels per face in {1} ms: noise {2}, "
+    erosion_preview_shown_ = job->preview;
+    godot::UtilityFunctions::print(godot::String("Manifold erosion{12}: {0}^2 texels per face in {1} ms: noise {2}, "
                                                  "landscape {3} + blend {4}, floods {5}, stream power {6}, "
                                                  "droplets {7}, slumping {8}, finish {9}; water for drawing {10}, "
                                                  "install {11} ms")
@@ -1016,11 +1019,16 @@ void ManifoldWorld::finish_erosion()
                                                                   int64_t(t.blend_ms), int64_t(t.flood_ms),
                                                                   int64_t(t.stream_ms), int64_t(t.droplet_ms),
                                                                   int64_t(t.thermal_ms), int64_t(t.finish_ms),
-                                                                  int64_t(job->water_ms), int64_t(install_ms))));
+                                                                  int64_t(job->water_ms), int64_t(install_ms),
+                                                                  job->preview ? " (preview)" : "")));
     ++world_version_;
     dirty_ = true;
     has_mesh_ = false; // remesh now, not when the viewer next moves
     update_raymarch_material();
+    // The full bake, now the preview shows; started first, so whoever hears
+    // erosion_baked sees it's under way (is_eroding).
+    if (job->preview)
+        schedule_erosion(true);
     emit_signal("erosion_baked");
 }
 
@@ -1128,6 +1136,7 @@ void ManifoldWorld::apply_planet()
     // New parameters drop the erosion; a bake still running has the old
     // planet, so schedule_erosion has it dropped and bakes again.
     landscape_.clear();
+    erosion_preview_shown_ = false;
     upload_erosion({});
     ++world_version_;
     dirty_ = true;
@@ -1179,6 +1188,12 @@ void ManifoldWorld::set_erosion_resolution(int texels)
     erosion_resolution_ = std::clamp(texels, 16, 4096);
     if (erosion_)
         schedule_erosion();
+}
+
+void ManifoldWorld::set_erosion_preview_resolution(int texels)
+{
+    // Only what the next bake does changes; no need to bake again for it.
+    erosion_preview_resolution_ = texels <= 0 ? 0 : std::clamp(texels, 16, 4096);
 }
 
 void ManifoldWorld::set_erosion_droplets(float per_texel)
@@ -1288,6 +1303,10 @@ void ManifoldWorld::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_erosion"), &ManifoldWorld::get_erosion);
     ClassDB::bind_method(D_METHOD("set_erosion_resolution", "texels"), &ManifoldWorld::set_erosion_resolution);
     ClassDB::bind_method(D_METHOD("get_erosion_resolution"), &ManifoldWorld::get_erosion_resolution);
+    ClassDB::bind_method(D_METHOD("set_erosion_preview_resolution", "texels"),
+                         &ManifoldWorld::set_erosion_preview_resolution);
+    ClassDB::bind_method(D_METHOD("get_erosion_preview_resolution"), &ManifoldWorld::get_erosion_preview_resolution);
+    ClassDB::bind_method(D_METHOD("is_erosion_preview"), &ManifoldWorld::is_erosion_preview);
     ClassDB::bind_method(D_METHOD("set_erosion_droplets", "per_texel"), &ManifoldWorld::set_erosion_droplets);
     ClassDB::bind_method(D_METHOD("get_erosion_droplets"), &ManifoldWorld::get_erosion_droplets);
     ClassDB::bind_method(D_METHOD("set_erosion_seed", "seed"), &ManifoldWorld::set_erosion_seed);
@@ -1335,6 +1354,9 @@ void ManifoldWorld::_bind_methods()
     ADD_PROPERTY(PropertyInfo(Variant::INT, "erosion_resolution", godot::PROPERTY_HINT_RANGE,
                               "16,2048,16,suffix:texels"),
                  "set_erosion_resolution", "get_erosion_resolution");
+    ADD_PROPERTY(PropertyInfo(Variant::INT, "erosion_preview_resolution", godot::PROPERTY_HINT_RANGE,
+                              "0,1024,16,suffix:texels"),
+                 "set_erosion_preview_resolution", "get_erosion_preview_resolution");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "erosion_droplets", godot::PROPERTY_HINT_RANGE,
                               "0,8,0.05,suffix:per texel"),
                  "set_erosion_droplets", "get_erosion_droplets");

@@ -13,6 +13,7 @@
 // through them, solved implicitly down the flood's drainage tree (Braun and
 // Willett 2013).
 #include "erosion.h"
+#include "parallel.h"
 
 #include "sde/sde_cpu.h"
 
@@ -538,53 +539,73 @@ void runThermal(const Grid& g, int faces, int w, int h, const mf_thermal_params&
 {
     const float inv = 1.0f / p.cell_size;
     const size_t cells = size_t(faces) * size_t(w) * size_t(h);
+    const size_t face = size_t(w) * size_t(h);
+    const int dx[4] = {-1, 1, 0, 0}; // the neighbours at -x, +x, -y, +y
+    const int dy[4] = {0, 0, -1, 1};
     std::vector<float> snapshot(cells);
+    // Each face's moves are decided across the cores from the snapshot,
+    // then applied in order, so the result is the same as one thread's.
+    struct Move {
+        float amount;   // 0 for none
+        float give[4];  // amount times each neighbour's share
+    };
+    std::vector<Move> moves(face);
     for (uint32_t it = 0; it < p.iterations; ++it) {
         std::memcpy(snapshot.data(), heights, cells * sizeof(float));
         bool any = false;
         for (int f = 0; f < faces; ++f) {
+            parallelRanges(size_t(h), [&](size_t y0, size_t y1) {
+                for (int y = int(y0); y < int(y1); ++y) {
+                    for (int x = 0; x < w; ++x) {
+                        Move& m = moves[size_t(y) * size_t(w) + size_t(x)];
+                        m.amount = 0.0f;
+                        if (!g.writable(f, x, y))
+                            continue;
+                        const size_t i = g.cell(f, x, y);
+                        const float hi = snapshot[i];
+                        // Drops (slopes, m/m) to the four neighbours.
+                        float drop[4];
+                        for (int k = 0; k < 4; ++k) {
+                            const int nx = x + dx[k];
+                            const int ny = y + dy[k];
+                            const size_t to = g.cell(f, nx, ny);
+                            const float d = g.writable(f, nx, ny) && to != i ? (hi - snapshot[to]) * inv : 0.0f;
+                            drop[k] = d > 0.0f ? d : 0.0f;
+                        }
+                        const float gx = std::fmax(drop[0], drop[1]);
+                        const float gy = std::fmax(drop[2], drop[3]);
+                        const float slope = std::sqrt(gx * gx + gy * gy);
+                        if (!(slope > p.talus))
+                            continue;
+                        // Half the excess height over a cell's width, as for
+                        // a pair of cells evening out; rate scales it.
+                        m.amount = p.rate * 0.5f * (slope - p.talus) * p.cell_size;
+                        // Shares: x and y by their slopes, then each between
+                        // its two sides by how far each falls.
+                        const float sx = drop[0] + drop[1];
+                        const float sy = drop[2] + drop[3];
+                        const float axes = gx + gy;
+                        const float share[4] = {sx > 0.0f ? gx / axes * drop[0] / sx : 0.0f,
+                                                sx > 0.0f ? gx / axes * drop[1] / sx : 0.0f,
+                                                sy > 0.0f ? gy / axes * drop[2] / sy : 0.0f,
+                                                sy > 0.0f ? gy / axes * drop[3] / sy : 0.0f};
+                        for (int k = 0; k < 4; ++k)
+                            m.give[k] = m.amount * share[k];
+                    }
+                }
+            });
             for (int y = 0; y < h; ++y) {
                 for (int x = 0; x < w; ++x) {
-                    if (!g.writable(f, x, y))
+                    const Move& m = moves[size_t(y) * size_t(w) + size_t(x)];
+                    if (!(m.amount > 0.0f))
                         continue;
                     const size_t i = g.cell(f, x, y);
-                    const float hi = snapshot[i];
-                    // Drops (slopes, m/m) to the neighbours at -x, +x, -y, +y.
-                    const int dx[4] = {-1, 1, 0, 0};
-                    const int dy[4] = {0, 0, -1, 1};
-                    size_t to[4];
-                    float drop[4];
-                    for (int k = 0; k < 4; ++k) {
-                        const int nx = x + dx[k];
-                        const int ny = y + dy[k];
-                        to[k] = g.cell(f, nx, ny);
-                        const float d = g.writable(f, nx, ny) && to[k] != i ? (hi - snapshot[to[k]]) * inv : 0.0f;
-                        drop[k] = d > 0.0f ? d : 0.0f;
-                    }
-                    const float gx = std::fmax(drop[0], drop[1]);
-                    const float gy = std::fmax(drop[2], drop[3]);
-                    const float slope = std::sqrt(gx * gx + gy * gy);
-                    if (!(slope > p.talus))
-                        continue;
-                    // Half the excess height over a cell's width, as for a
-                    // pair of cells evening out; rate scales it.
-                    const float amount = p.rate * 0.5f * (slope - p.talus) * p.cell_size;
-                    // Shares: x and y by their slopes, then each between its
-                    // two sides by how far each falls.
-                    float share[4];
-                    const float sx = drop[0] + drop[1];
-                    const float sy = drop[2] + drop[3];
-                    const float axes = gx + gy;
-                    share[0] = sx > 0.0f ? gx / axes * drop[0] / sx : 0.0f;
-                    share[1] = sx > 0.0f ? gx / axes * drop[1] / sx : 0.0f;
-                    share[2] = sy > 0.0f ? gy / axes * drop[2] / sy : 0.0f;
-                    share[3] = sy > 0.0f ? gy / axes * drop[3] / sy : 0.0f;
-                    heights[i] -= amount;
+                    heights[i] -= m.amount;
                     if (moved)
-                        moved[i] += amount;
+                        moved[i] += m.amount;
                     for (int k = 0; k < 4; ++k)
-                        if (share[k] > 0.0f)
-                            heights[to[k]] += amount * share[k];
+                        if (m.give[k] > 0.0f)
+                            heights[g.cell(f, x + dx[k], y + dy[k])] += m.give[k];
                     any = true;
                 }
             }
@@ -659,13 +680,16 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
         mark = now;
     };
     std::vector<float> before(cells);
-    for (int f = 0; f < 6; ++f)
-        for (uint32_t y = 0; y < n; ++y)
+    parallelRanges(size_t(6) * n, [&](size_t r0, size_t r1) {
+        for (size_t r = r0; r < r1; ++r) {
+            const int f = int(r / n);
+            const uint32_t y = uint32_t(r % n);
             for (uint32_t x = 0; x < n; ++x) {
                 const sde::float3 d = g.direction(f, float(x), float(y));
-                before[g.index(f, int(x), int(y))] =
-                    sde::sdePlanetHeight(bare, d * (1.0f / sde::length(d)));
+                before[g.index(f, int(x), int(y))] = sde::sdePlanetHeight(bare, d * (1.0f / sde::length(d)));
             }
+        }
+    });
 
     // A quarter of the circumference per face edge; texels near the face
     // corners are smaller, but under 1.5x.
@@ -684,13 +708,18 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
         std::vector<float> change(net->heights.size());
         for (size_t i = 0; i < change.size(); ++i)
             change[i] = net->heights[i] - net->initial[i];
-        MeshSampler sample(net->mesh);
-        for (int f = 0; f < 6; ++f)
-            for (uint32_t y = 0; y < n; ++y)
+        parallelRanges(size_t(6) * n, [&](size_t r0, size_t r1) {
+            MeshSampler sample(net->mesh); // its walk is its own
+            for (size_t r = r0; r < r1; ++r) {
+                const int f = int(r / n);
+                const uint32_t y = uint32_t(r % n);
+                sample.reset(); // each row the same, however rows are split between threads
                 for (uint32_t x = 0; x < n; ++x) {
                     const sde::float3 d = g.direction(f, float(x), float(y));
                     heights[g.index(f, int(x), int(y))] += sample(d * (1.0f / sde::length(d)), change);
                 }
+            }
+        });
         bake.landscape = std::move(net);
         lap(time.blend_ms);
     }

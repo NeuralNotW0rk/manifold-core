@@ -234,6 +234,9 @@ class MeshSampler {
 public:
     explicit MeshSampler(const SphereMesh& mesh);
     float operator()(sde::float3 dir, const std::vector<float>& values);
+    // Starts the next walk from the first node, so what a run of directions
+    // gets doesn't depend on what came before it.
+    void reset() { at_ = 0; }
 
 private:
     const SphereMesh& mesh_;

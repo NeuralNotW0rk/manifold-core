@@ -31,6 +31,7 @@ add_library(manifold ${lib_type}
   src/drainage.h
   src/erosion.cpp
   src/erosion.h
+  src/parallel.h
   src/manifold.cpp
   src/sde/sde_cpu.h
 )
