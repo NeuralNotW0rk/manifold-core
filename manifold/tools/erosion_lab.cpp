@@ -41,6 +41,7 @@
 // river beds.
 #include "manifold.h"
 #include "png.h"
+#include "text.h"
 
 #include <algorithm>
 #include <cmath>
@@ -158,6 +159,7 @@ struct Run {
     std::vector<uint8_t> kinds;
     std::vector<float> drainage;
     mf_planet_erosion_timing timing{};
+    std::vector<std::string> notes; // drawn under the label
 };
 
 } // namespace
@@ -363,6 +365,12 @@ int main(int argc, char** argv)
                 sea += r.kinds[i] == MF_WATER_SEA;
             }
         const mf_planet_erosion_timing& t = r.timing;
+        char a[96], b[96], secs[96];
+        std::snprintf(a, sizeof a, "MOVED %.2f M, ROUGHNESS %.2f M", moved / double(cells), rough / double(cells));
+        std::snprintf(b, sizeof b, "LAKES %.1f%%, SEA %.1f%%, RIVERS %.1f%%", 100.0 * double(lake) / double(cells),
+                      100.0 * double(sea) / double(cells), 100.0 * double(river) / double(cells));
+        std::snprintf(secs, sizeof secs, "%.2f S", t.total_ms * 1e-3f);
+        runs[k].notes = {a, b, secs};
         std::printf("%-20s %6.0f ms (floods %.0f, stream %.0f, droplets %.0f, slumping %.0f) | moved %.2f m, "
                     "roughness %.3f m | rivers %.1f%%, lakes %.1f%%, sea %.1f%%\n",
                     r.label.c_str(), t.total_ms, t.flood_ms, t.stream_ms, t.droplet_ms, t.thermal_ms,
@@ -373,7 +381,8 @@ int main(int argc, char** argv)
     // The sheet: four panels a row, each zw (the close-up's width) square;
     // the tile panels sample the tile down or up to fit.
     const uint32_t panel = zw;
-    const uint32_t w = panel * 4, h = panel * uint32_t(runs.size());
+    const uint32_t header = 64; // column titles and keys
+    const uint32_t w = panel * 4, h = header + panel * uint32_t(runs.size());
     std::vector<uint8_t> rgb(size_t(w) * h * 3, 0);
     auto put = [&](uint32_t x, uint32_t y, float r, float g, float b) {
         uint8_t* p = &rgb[(size_t(y) * w + x) * 3];
@@ -383,7 +392,7 @@ int main(int argc, char** argv)
     };
     for (size_t k = 0; k < runs.size(); ++k) {
         const Run& r = runs[k];
-        const uint32_t oy = uint32_t(k) * panel;
+        const uint32_t oy = header + uint32_t(k) * panel;
         // Erosion's change, at cells, for the close-up's bilinear blend.
         std::vector<float> change(cells);
         for (size_t i = 0; i < cells; ++i)
@@ -457,6 +466,29 @@ int main(int argc, char** argv)
         // Rows split by a dark line.
         for (uint32_t x = 0; x < w; ++x)
             put(x, oy, 0.1f, 0.1f, 0.1f);
+    }
+    // Labels: column titles and keys on top, each row's name and numbers.
+    {
+        using manifold_tools::drawText;
+        char tile[96], close[96], change[96];
+        std::snprintf(tile, sizeof tile, "TILE, %.1f KM ACROSS", float(size) * cell * 1e-3f);
+        std::snprintf(close, sizeof close, "%.0f M ACROSS, AS GODOT DRAWS IT", float(zoom) * cell);
+        std::snprintf(change, sizeof change, "RED LOWERED, GREEN RAISED, +-%.1f M", changeScale);
+        const char* titles[4][2] = {{tile, "SHADED RELIEF; FRAME = CLOSE-UP"},
+                                    {"CLOSE-UP OF THE FRAME", close},
+                                    {"HEIGHT CHANGE", change},
+                                    {"WATER", "BLUE RIVER, CYAN LAKE, NAVY SEA"}};
+        for (int col = 0; col < 4; ++col) {
+            drawText(rgb, int(w), int(h), col * int(panel) + 10, 10, titles[col][0], 3, 255, 220, 120);
+            drawText(rgb, int(w), int(h), col * int(panel) + 10, 40, titles[col][1], 2);
+        }
+        for (size_t k = 0; k < runs.size(); ++k) {
+            const int oy = int(header + uint32_t(k) * panel);
+            std::string label = k == 0 ? "BARE, BEFORE EROSION" : runs[k].label;
+            drawText(rgb, int(w), int(h), 10, oy + 10, label, 3, 255, 220, 120);
+            for (size_t l = 0; l < runs[k].notes.size(); ++l)
+                drawText(rgb, int(w), int(h), 10, oy + 42 + int(l) * 22, runs[k].notes[l], 2);
+        }
     }
     std::filesystem::create_directories(out);
     const std::filesystem::path sheet = out / "lab.png";
