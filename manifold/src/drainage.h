@@ -36,8 +36,15 @@ struct Routing {
     // Every node after the one it drains to: forwards runs from the outlets
     // up, backwards from the ridges down.
     std::vector<uint32_t> order;
+    // Nodes water stood on when routed (level over the ground then).
+    std::vector<uint8_t> standing;
 
-    bool wet(const std::vector<float>& heights, size_t i) const { return level[i] > heights[i]; }
+    // Whether water stands on node i, as routed. Not level against the
+    // ground now: erosion after routing lowers dry ground under its old
+    // level, which would read as water (droplets then stopped in their own
+    // tracks, and stream power cut only down to a lowered neighbour's old
+    // height).
+    bool wet(size_t i) const { return standing[i] != 0; }
 };
 
 // Each node after the one it drains to, outlets (down == kNoNode) first.
@@ -184,6 +191,9 @@ Routing route(const std::vector<float>& heights, float seaLevel, bool standing, 
         w.spill.assign(count, kNoNode);
         w.order = stackOrder(w.down);
     }
+    w.standing.resize(count);
+    for (size_t i = 0; i < count; ++i)
+        w.standing[i] = w.level[i] > heights[i] ? 1 : 0;
     return w;
 }
 

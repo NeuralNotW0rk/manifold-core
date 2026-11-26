@@ -2330,6 +2330,67 @@ void testErodeTile()
     EXPECT(rivers > 0 && moved > 0.1f);
     EXPECT(t.total_ms > 0.0f && t.droplet_ms > 0.0f);
 
+    // Each process alone, from start (none of the others).
+    auto alone = [&](auto set) {
+        mf_planet_erosion_params a = p;
+        a.droplets.droplets = 0;
+        a.thermal.iterations = 0;
+        a.stream_power = 0.0f;
+        a.outlet_incision = 0.0f;
+        a.river_depth = 0.0f;
+        a.smoothing = 0;
+        set(a);
+        std::vector<float> e = start;
+        EXPECT(mf_erode_tile(&a, n, cell, e.data(), nullptr, nullptr, nullptr, nullptr) == MF_OK);
+        double sum = 0.0;
+        int changed = 0;
+        for (size_t i = 0; i < cells; ++i) {
+            sum += std::fabs(e[i] - start[i]);
+            changed += e[i] != start[i];
+        }
+        return std::make_pair(sum / double(cells), double(changed) / double(cells));
+    };
+    // Standing water doesn't stop droplets: ground they lower stays dry
+    // (it read as water under its old level, so droplets stopped in each
+    // other's tracks and moved about a quarter as much).
+    const double dry = alone([&](mf_planet_erosion_params& a) { a.droplets.droplets = uint32_t(cells); }).first;
+    const double wet = alone([&](mf_planet_erosion_params& a) {
+                           a.droplets.droplets = uint32_t(cells);
+                           a.standing_water = 1;
+                       }).first;
+    std::printf("erode tile: droplets move %.3f m without standing water, %.3f m with\n", dry, wet);
+    EXPECT(wet > 0.6 * dry);
+    // Stream power changes only its channels (where a tenth of river_area
+    // drains) and their banks, a few cells either side; slumping the banks
+    // used to slump the whole tile.
+    {
+        mf_planet_erosion_params a = p;
+        a.droplets.droplets = 0;
+        a.thermal.iterations = 0;
+        a.outlet_incision = 0.0f;
+        a.river_depth = 0.0f;
+        a.smoothing = 0;
+        a.passes = 1;
+        std::vector<float> e = start, area(cells);
+        EXPECT(mf_erode_tile(&a, n, cell, e.data(), nullptr, nullptr, area.data(), nullptr) == MF_OK);
+        int changed = 0, far = 0;
+        for (int y = 0; y < int(n); ++y)
+            for (int x = 0; x < int(n); ++x) {
+                if (e[size_t(y) * n + x] == start[size_t(y) * n + x])
+                    continue;
+                ++changed;
+                bool near = false;
+                for (int dy = -4; dy <= 4 && !near; ++dy)
+                    for (int dx = -4; dx <= 4 && !near; ++dx) {
+                        const int xx = std::clamp(x + dx, 0, int(n) - 1), yy = std::clamp(y + dy, 0, int(n) - 1);
+                        near = area[size_t(yy) * n + xx] >= 0.1f * a.river_area;
+                    }
+                far += !near;
+            }
+        std::printf("erode tile: stream power changed %d cells, %d away from any channel\n", changed, far);
+        EXPECT(changed > 0 && far == 0);
+    }
+
     std::vector<float> bad = start;
     EXPECT(mf_erode_tile(&p, 2, cell, bad.data(), nullptr, nullptr, nullptr, nullptr) == MF_ERROR_INVALID_ARGUMENT);
     EXPECT(mf_erode_tile(&p, n, 0.0f, bad.data(), nullptr, nullptr, nullptr, nullptr) == MF_ERROR_INVALID_ARGUMENT);

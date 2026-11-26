@@ -309,9 +309,9 @@ DrainageNetwork evolveLandscape(const sde::SdePlanet& planet, const mf_landscape
         const std::vector<float> area = drainageArea(w, m.area);
         for (uint32_t c : w.order) {
             const uint32_t r = w.down[c];
-            if (r == kNone || w.wet(h, c))
+            if (r == kNone || w.wet(c))
                 continue;
-            const float base = w.wet(h, r) ? w.level[r] : h[r];
+            const float base = w.wet(r) ? w.level[r] : h[r];
             if (!(h[c] > base))
                 continue;
             const float length = m.radius * sde::length(m.dirs[c] - m.dirs[r]);

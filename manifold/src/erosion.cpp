@@ -219,6 +219,9 @@ constexpr uint32_t kBreachSlumps = 8;
 // soil, gentler than the rock talus mf_thermal_params sets.
 constexpr float kBankTalus = 0.35f;
 
+// How many cells either side of a fresh cut count as its banks, and slump.
+constexpr int kBankReach = 3;
+
 // The deepest river, in river_depths.
 constexpr float kMaxRiverDepths = 6.0f;
 
@@ -317,9 +320,9 @@ void streamPower(const Grid& g, const Water& w, const std::vector<float>& area, 
 {
     for (uint32_t c : w.order) {
         const uint32_t r = w.down[c];
-        if (r == kNone || area[c] < channelArea || w.wet(heights, c))
+        if (r == kNone || area[c] < channelArea || w.wet(c))
             continue;
-        const float base = w.wet(heights, r) ? w.level[r] : heights[r];
+        const float base = w.wet(r) ? w.level[r] : heights[r];
         if (!(heights[c] > base))
             continue;
         const float f = strength * std::sqrt(area[c]) / stepLength(g, c, r, cell);
@@ -340,7 +343,7 @@ bool breach(const Water& w, const std::vector<float>& floor, std::vector<float>&
     constexpr float kDry = std::numeric_limits<float>::infinity();
     std::vector<float> bottom(cells, kDry); // by spill texel
     for (size_t i = 0; i < cells; ++i)
-        if (w.spill[i] != kNone && w.level[i] > heights[i])
+        if (w.spill[i] != kNone && w.wet(i))
             bottom[w.spill[i]] = std::fmin(bottom[w.spill[i]], heights[i]);
     bool changed = false;
     for (size_t s = 0; s < cells; ++s) {
@@ -448,7 +451,7 @@ void runDroplets(const Grid& g, const mf_erosion_params& p, float* heights, cons
         for (uint32_t step = 0; step < p.max_steps; ++step) {
             if (lakes) {
                 const size_t at = g.cell(pos.face, int(std::floor(pos.x + 0.5f)), int(std::floor(pos.y + 0.5f)));
-                if (lakes->level[at] > heights[at]) {
+                if (lakes->wet(at)) {
                     deposit(pos, sediment);
                     sediment = 0.0f;
                     const uint32_t outlet = lakes->spill[at];
@@ -503,7 +506,7 @@ void runDroplets(const Grid& g, const mf_erosion_params& p, float* heights, cons
                 // below (else a lake's busy outlet is dug out without end,
                 // as the levels hold still all pass).
                 const size_t into = g.cell(pos.face, int(std::floor(pos.x + 0.5f)), int(std::floor(pos.y + 0.5f)));
-                if (lakes->level[into] > heights[into])
+                if (lakes->wet(into))
                     h1 = std::fmax(h1, lakes->level[into]);
             }
             const float drop_m = h0 - h1; // metres fallen this step; negative going uphill
@@ -558,7 +561,7 @@ void runDroplets(const Grid& g, const mf_erosion_params& p, float* heights, cons
 // count as no lower and get nothing.
 template <class Grid>
 void runThermal(const Grid& g, int faces, int w, int h, const mf_thermal_params& p, float* heights,
-                float* moved)
+                float* moved, const uint8_t* only = nullptr)
 {
     const float inv = 1.0f / p.cell_size;
     const size_t cells = size_t(faces) * size_t(w) * size_t(h);
@@ -582,7 +585,7 @@ void runThermal(const Grid& g, int faces, int w, int h, const mf_thermal_params&
                     for (int x = 0; x < w; ++x) {
                         Move& m = moves[size_t(y) * size_t(w) + size_t(x)];
                         m.amount = 0.0f;
-                        if (!g.writable(f, x, y))
+                        if (!g.writable(f, x, y) || (only && !only[g.cell(f, x, y)]))
                             continue;
                         const size_t i = g.cell(f, x, y);
                         const float hi = snapshot[i];
@@ -685,6 +688,26 @@ bool isValid(const mf_planet_erosion_params& p, float radius)
         && isValid(p.landscape, radius);
 }
 
+// Cells within kBankReach of any whose height fell from before to after: a
+// fresh cut and its banks, which alone slump after it.
+template <class Grid>
+std::vector<uint8_t> nearCuts(const Grid& g, int faces, int w, int h, const std::vector<float>& before,
+                              const std::vector<float>& after)
+{
+    std::vector<uint8_t> mask(after.size(), 0);
+    for (int f = 0; f < faces; ++f)
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const size_t i = g.index(f, x, y);
+                if (!(after[i] < before[i]))
+                    continue;
+                for (int dy = -kBankReach; dy <= kBankReach; ++dy)
+                    for (int dx = -kBankReach; dx <= kBankReach; ++dx)
+                        mask[g.cell(f, x + dx, y + dy)] = 1;
+            }
+    return mask;
+}
+
 // Times stages: lap(slot) adds the time since the last lap to slot.
 struct Timer {
     std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
@@ -735,8 +758,11 @@ void erodeGrid(const Grid& g, int faces, int w, int h, float cell, const mf_plan
     auto settle = [&] {
         timer.lap(time.finish_ms); // whatever ran since the last lap outside a stage
         Water routed = flood(g, heights, params.sea_level, standing, outlets);
+        const std::vector<float> uncut = floor.empty() ? std::vector<float>() : heights;
         if (!floor.empty() && breach(routed, floor, heights, writable)) {
-            runThermal(g, faces, w, h, slump, heights.data(), nullptr);
+            // The cuts' banks slump, not the whole terrain.
+            const std::vector<uint8_t> banks = nearCuts(g, faces, w, h, uncut, heights);
+            runThermal(g, faces, w, h, slump, heights.data(), nullptr, banks.data());
             routed = flood(g, heights, params.sea_level, standing, outlets);
         }
         timer.lap(time.flood_ms);
@@ -749,9 +775,11 @@ void erodeGrid(const Grid& g, int faces, int w, int h, float cell, const mf_plan
         // Valleys first, which the droplets then roughen. Cut into channels
         // a texel wide they'd be slots, so their banks slump right away.
         if (params.stream_power > 0.0f) {
+            const std::vector<float> uncut = heights;
             streamPower(g, water, drainage(water, texelArea), params.stream_power / float(params.passes), cell,
                         params.river_area * kChannelShare, heights);
-            runThermal(g, faces, w, h, slump, heights.data(), nullptr);
+            const std::vector<uint8_t> banks = nearCuts(g, faces, w, h, uncut, heights);
+            runThermal(g, faces, w, h, slump, heights.data(), nullptr, banks.data());
             timer.lap(time.stream_ms);
         }
         // Droplets and slumping leave detail a texel across, which can't be
@@ -802,7 +830,7 @@ void erodeGrid(const Grid& g, int faces, int w, int h, float cell, const mf_plan
     bake.drainage = drainage(water, texelArea);
     bake.kinds.assign(cells, MF_WATER_NONE);
     for (size_t i = 0; i < cells; ++i) {
-        if (water.wet(heights, i))
+        if (water.wet(i))
             bake.kinds[i] = water.spill[i] == kNone ? MF_WATER_SEA : MF_WATER_LAKE;
         else if (bake.drainage[i] >= params.river_area && writable(uint32_t(i))) {
             // A bed under bank-full water, deeper downstream as rivers are
