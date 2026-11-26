@@ -97,6 +97,7 @@ struct TileGrid {
         return p.x >= 0.0f && p.x < float(w - 1) && p.y >= 0.0f && p.y < float(h - 1);
     }
     Pos at(size_t i) const { return {0, float(i % size_t(w)), float(i / size_t(w))}; }
+    size_t index(int, int x, int y) const { return size_t(y) * size_t(w) + size_t(x); }
 };
 
 struct CubeGrid {
@@ -248,24 +249,37 @@ void neighbours(const CubeGrid& g, uint32_t i, uint32_t out[8])
                 out[k++] = uint32_t(g.cell(p.face, int(x) + dx, int(y) + dy));
 }
 
-// Routes heights over the cube (see route() in drainage.h): from the sea,
-// or without standing water from the lowest texel.
-Water flood(const CubeGrid& g, const std::vector<float>& heights, float sea, bool standing)
+// The 8 cells around i on a tile (clamped at its edge, so some repeat or
+// are i).
+void neighbours(const TileGrid& g, uint32_t i, uint32_t out[8])
 {
-    return route(heights, sea, standing, [&g](uint32_t c, auto&& f) {
-        uint32_t around[8];
-        neighbours(g, c, around);
-        // around[] lists diagonals at 0, 2, 5 and 7.
-        for (int k = 0; k < 8; ++k)
-            f(around[k], (k == 0 || k == 2 || k == 5 || k == 7) ? 0.70710678f : 1.0f);
-    });
+    const Pos p = g.at(i);
+    int k = 0;
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx)
+            if (dx || dy)
+                out[k++] = uint32_t(g.cell(0, int(p.x) + dx, int(p.y) + dy));
 }
 
-// Cuts each lake's outlet down to drain it: the path from its spill texel
-// towards the sea is lowered to the lake's bottom, but never below floor
-// (the ground before any cutting, less the deepest an outlet may be cut).
-// Returns whether anything changed. A lake that only partly drained can
-// be cut again by flooding and breaching again.
+// Routes heights over a grid (see route() in drainage.h): from the sea
+// with standing water, and from outlets if given; with neither, from the
+// lowest texel.
+template <class Grid>
+Water flood(const Grid& g, const std::vector<float>& heights, float sea, bool standing,
+            const std::vector<uint32_t>* outlets = nullptr)
+{
+    return route(
+        heights, sea, standing,
+        [&g](uint32_t c, auto&& f) {
+            uint32_t around[8];
+            neighbours(g, c, around);
+            // around[] lists diagonals at 0, 2, 5 and 7.
+            for (int k = 0; k < 8; ++k)
+                f(around[k], (k == 0 || k == 2 || k == 5 || k == 7) ? 0.70710678f : 1.0f);
+        },
+        outlets);
+}
+
 // Square metres of ground draining through each texel, itself included:
 // each texel's own area passed down the tree, ridges first.
 std::vector<float> drainage(const Water& w, float texelArea)
@@ -279,8 +293,9 @@ std::vector<float> drainage(const Water& w, float texelArea)
     return area;
 }
 
-// Metres between texel centres a and b, neighbours on the cube.
-float stepLength(const CubeGrid& g, uint32_t a, uint32_t b, float cell)
+// Metres between texel centres a and b, neighbours on the grid.
+template <class Grid>
+float stepLength(const Grid& g, uint32_t a, uint32_t b, float cell)
 {
     const Pos p = g.at(a);
     const Pos q = g.at(b);
@@ -296,7 +311,8 @@ float stepLength(const CubeGrid& g, uint32_t a, uint32_t b, float cell)
 // erode, and a stream into one cuts down only to its surface. Only
 // channels erode, where at least channelArea drains: hillsides are the
 // droplets' and slumping's.
-void streamPower(const CubeGrid& g, const Water& w, const std::vector<float>& area, float strength, float cell,
+template <class Grid>
+void streamPower(const Grid& g, const Water& w, const std::vector<float>& area, float strength, float cell,
                  float channelArea, std::vector<float>& heights)
 {
     for (uint32_t c : w.order) {
@@ -311,7 +327,14 @@ void streamPower(const CubeGrid& g, const Water& w, const std::vector<float>& ar
     }
 }
 
-bool breach(const Water& w, const std::vector<float>& floor, std::vector<float>& heights)
+// Cuts each lake's outlet down to drain it: the path from its spill texel
+// towards the sea is lowered to the lake's bottom, but never below floor
+// (the ground before any cutting, less the deepest an outlet may be cut),
+// nor where writable(i) says erosion may not. Returns whether anything
+// changed. A lake that only partly drained can be cut again by flooding
+// and breaching again.
+template <class Writable>
+bool breach(const Water& w, const std::vector<float>& floor, std::vector<float>& heights, Writable&& writable)
 {
     const size_t cells = heights.size();
     constexpr float kDry = std::numeric_limits<float>::infinity();
@@ -328,7 +351,7 @@ bool breach(const Water& w, const std::vector<float>& floor, std::vector<float>&
         const float target = bottom[s];
         for (uint32_t p = uint32_t(s); p != kNone && w.level[p] > target; p = w.down[p]) {
             const float cut = std::fmax(target, floor[p]);
-            if (heights[p] > cut) {
+            if (heights[p] > cut && writable(p)) {
                 heights[p] = cut;
                 changed = true;
             }
@@ -661,71 +684,38 @@ bool isValid(const mf_planet_erosion_params& p, float radius)
         && isValid(p.landscape, radius);
 }
 
-PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosion_params& params)
-{
-    const uint32_t n = params.resolution;
-    const CubeGrid g{int(n)};
-    sde::SdePlanet bare = planet;
-    bare.erosion = nullptr;
-    bare.erosionSize = 0u;
-    const size_t cells = size_t(6) * n * n;
-    PlanetBake bake;
-    mf_planet_erosion_timing& time = bake.timing;
-    const auto began = std::chrono::steady_clock::now();
-    auto mark = began;
-    // Adds the time since the last lap to slot.
-    auto lap = [&](float& slot) {
+// Times stages: lap(slot) adds the time since the last lap to slot.
+struct Timer {
+    std::chrono::steady_clock::time_point began = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point mark = began;
+    void lap(float& slot)
+    {
         const auto now = std::chrono::steady_clock::now();
         slot += std::chrono::duration<float, std::milli>(now - mark).count();
         mark = now;
-    };
-    std::vector<float> before(cells);
-    parallelRanges(size_t(6) * n, [&](size_t r0, size_t r1) {
-        for (size_t r = r0; r < r1; ++r) {
-            const int f = int(r / n);
-            const uint32_t y = uint32_t(r % n);
-            for (uint32_t x = 0; x < n; ++x) {
-                const sde::float3 d = g.direction(f, float(x), float(y));
-                before[g.index(f, int(x), int(y))] = sde::sdePlanetHeight(bare, d * (1.0f / sde::length(d)));
-            }
-        }
-    });
-
-    // A quarter of the circumference per face edge; texels near the face
-    // corners are smaller, but under 1.5x.
-    const float cell = planet.radius * 1.57079633f / float(n);
-    std::vector<float> heights = before;
-    const bool standing = params.standing_water != 0;
-    lap(time.sample_ms);
-
-    // The landscape stage first: the coarse network erodes, and what it
-    // took off (or laid down) is spread over the texels smoothly, so the
-    // fine noise rides on the new valleys.
-    if (params.landscape.duration > 0.0f) {
-        auto net = std::make_shared<DrainageNetwork>(
-            evolveLandscape(bare, params.landscape, standing, params.sea_level));
-        lap(time.landscape_ms);
-        std::vector<float> change(net->heights.size());
-        for (size_t i = 0; i < change.size(); ++i)
-            change[i] = net->heights[i] - net->initial[i];
-        parallelRanges(size_t(6) * n, [&](size_t r0, size_t r1) {
-            MeshSampler sample(net->mesh); // its walk is its own
-            for (size_t r = r0; r < r1; ++r) {
-                const int f = int(r / n);
-                const uint32_t y = uint32_t(r % n);
-                sample.reset(); // each row the same, however rows are split between threads
-                for (uint32_t x = 0; x < n; ++x) {
-                    const sde::float3 d = g.direction(f, float(x), float(y));
-                    heights[g.index(f, int(x), int(y))] += sample(d * (1.0f / sde::length(d)), change);
-                }
-            }
-        });
-        bake.landscape = std::move(net);
-        lap(time.blend_ms);
     }
+};
 
+// The passes mf_erode_planet and mf_erode_tile share, over a grid of faces
+// of w x h cells cell metres apart: route the water, cut lake outlets,
+// stream power, droplets, slumping and smoothing, passes times; then route
+// again and set the water mask, cutting river beds. heights are eroded in
+// place; bake's drainage, kinds, water and drainsTo are set and its timing
+// added to. outlets, if not null, are where water leaves besides the sea
+// (route()); cells the grid says aren't writable never change.
+template <class Grid>
+void erodeGrid(const Grid& g, int faces, int w, int h, float cell, const mf_planet_erosion_params& params,
+               const std::vector<uint32_t>* outlets, std::vector<float>& heights, PlanetBake& bake, Timer& timer)
+{
+    const size_t cells = size_t(faces) * size_t(w) * size_t(h);
+    const bool standing = params.standing_water != 0;
+    mf_planet_erosion_timing& time = bake.timing;
+    auto writable = [&g](uint32_t i) {
+        const Pos p = g.at(i);
+        return g.writable(p.face, int(p.x), int(p.y));
+    };
     // Outlets are never cut deeper than outlet_incision under the ground
-    // before the cube's passes. Without standing water there are no lakes
+    // before the passes. Without standing water there are no lakes
     // to drain, so none are cut.
     std::vector<float> floor;
     if (standing && params.outlet_incision > 0.0f) {
@@ -742,14 +732,14 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
     slump.iterations = kBreachSlumps;
     slump.talus = std::fmin(slump.talus, kBankTalus);
     auto settle = [&] {
-        lap(time.finish_ms); // whatever ran since the last lap outside a stage
-        Water w = flood(g, heights, params.sea_level, standing);
-        if (!floor.empty() && breach(w, floor, heights)) {
-            runThermal(g, 6, int(n), int(n), slump, heights.data(), nullptr);
-            w = flood(g, heights, params.sea_level, standing);
+        timer.lap(time.finish_ms); // whatever ran since the last lap outside a stage
+        Water routed = flood(g, heights, params.sea_level, standing, outlets);
+        if (!floor.empty() && breach(routed, floor, heights, writable)) {
+            runThermal(g, faces, w, h, slump, heights.data(), nullptr);
+            routed = flood(g, heights, params.sea_level, standing, outlets);
         }
-        lap(time.flood_ms);
-        return w;
+        timer.lap(time.flood_ms);
+        return routed;
     };
 
     const float texelArea = cell * cell;
@@ -760,8 +750,8 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
         if (params.stream_power > 0.0f) {
             streamPower(g, water, drainage(water, texelArea), params.stream_power / float(params.passes), cell,
                         params.river_area * kChannelShare, heights);
-            runThermal(g, 6, int(n), int(n), slump, heights.data(), nullptr);
-            lap(time.stream_ms);
+            runThermal(g, faces, w, h, slump, heights.data(), nullptr);
+            timer.lap(time.stream_ms);
         }
         // Droplets and slumping leave detail a texel across, which can't be
         // drawn (bilinear blending makes it pyramids lined up on the grid),
@@ -777,22 +767,24 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
         d.droplets = params.droplets.droplets / params.passes + (pass < params.droplets.droplets % params.passes);
         d.seed = params.droplets.seed + pass * 7919u;
         runDroplets(g, d, heights.data(), {nullptr, nullptr, nullptr}, standing ? &water : nullptr);
-        lap(time.droplet_ms);
+        timer.lap(time.droplet_ms);
         mf_thermal_params t = params.thermal;
         t.cell_size = cell;
         t.iterations = params.thermal.iterations / params.passes + (pass < params.thermal.iterations % params.passes);
         if (t.iterations > 0)
-            runThermal(g, 6, int(n), int(n), t, heights.data(), nullptr);
-        lap(time.thermal_ms);
+            runThermal(g, faces, w, h, t, heights.data(), nullptr);
+        timer.lap(time.thermal_ms);
         for (uint32_t s = 0; s < params.smoothing; ++s) {
             std::vector<float> change(cells);
             for (size_t i = 0; i < cells; ++i)
                 change[i] = heights[i] - unroughened[i];
-            parallelRanges(size_t(6) * n, [&](size_t r0, size_t r1) {
+            parallelRanges(size_t(faces) * size_t(h), [&](size_t r0, size_t r1) {
                 for (size_t r = r0; r < r1; ++r) {
-                    const int f = int(r / n);
-                    const int y = int(r % n);
-                    for (int x = 0; x < int(n); ++x) {
+                    const int f = int(r / size_t(h));
+                    const int y = int(r % size_t(h));
+                    for (int x = 0; x < w; ++x) {
+                        if (!g.writable(f, x, y))
+                            continue;
                         float sum = 0.0f;
                         for (int dy = -1; dy <= 1; ++dy)
                             for (int dx = -1; dx <= 1; ++dx)
@@ -803,7 +795,7 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
                 }
             });
         }
-        lap(time.thermal_ms);
+        timer.lap(time.thermal_ms);
     }
     Water water = settle();
     bake.drainage = drainage(water, texelArea);
@@ -811,7 +803,7 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
     for (size_t i = 0; i < cells; ++i) {
         if (water.wet(heights, i))
             bake.kinds[i] = water.spill[i] == kNone ? MF_WATER_SEA : MF_WATER_LAKE;
-        else if (bake.drainage[i] >= params.river_area) {
+        else if (bake.drainage[i] >= params.river_area && writable(uint32_t(i))) {
             // A bed under bank-full water, deeper downstream as rivers are
             // (depth ~ discharge^0.4).
             bake.kinds[i] = MF_WATER_RIVER;
@@ -838,6 +830,8 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
         const size_t o2 = g.index(a.face, int(a.x), int(b.y));
         if (bake.kinds[o1] != MF_WATER_NONE || bake.kinds[o2] != MF_WATER_NONE)
             continue; // already joined
+        if (!writable(uint32_t(o1)) || !writable(uint32_t(o2)))
+            continue;
         const size_t o = heights[o1] <= heights[o2] ? o1 : o2;
         bake.kinds[o] = MF_WATER_RIVER;
         const float depth = water.level[i] - heights[i];
@@ -847,11 +841,87 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
     }
     bake.water = std::move(water.level);
     bake.drainsTo = std::move(water.down);
+}
+
+PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosion_params& params)
+{
+    const uint32_t n = params.resolution;
+    const CubeGrid g{int(n)};
+    sde::SdePlanet bare = planet;
+    bare.erosion = nullptr;
+    bare.erosionSize = 0u;
+    const size_t cells = size_t(6) * n * n;
+    PlanetBake bake;
+    mf_planet_erosion_timing& time = bake.timing;
+    Timer timer;
+    std::vector<float> before(cells);
+    parallelRanges(size_t(6) * n, [&](size_t r0, size_t r1) {
+        for (size_t r = r0; r < r1; ++r) {
+            const int f = int(r / n);
+            const uint32_t y = uint32_t(r % n);
+            for (uint32_t x = 0; x < n; ++x) {
+                const sde::float3 d = g.direction(f, float(x), float(y));
+                before[g.index(f, int(x), int(y))] = sde::sdePlanetHeight(bare, d * (1.0f / sde::length(d)));
+            }
+        }
+    });
+
+    // A quarter of the circumference per face edge; texels near the face
+    // corners are smaller, but under 1.5x.
+    const float cell = planet.radius * 1.57079633f / float(n);
+    std::vector<float> heights = before;
+    const bool standing = params.standing_water != 0;
+    timer.lap(time.sample_ms);
+
+    // The landscape stage first: the coarse network erodes, and what it
+    // took off (or laid down) is spread over the texels smoothly, so the
+    // fine noise rides on the new valleys.
+    if (params.landscape.duration > 0.0f) {
+        auto net = std::make_shared<DrainageNetwork>(
+            evolveLandscape(bare, params.landscape, standing, params.sea_level));
+        timer.lap(time.landscape_ms);
+        std::vector<float> change(net->heights.size());
+        for (size_t i = 0; i < change.size(); ++i)
+            change[i] = net->heights[i] - net->initial[i];
+        parallelRanges(size_t(6) * n, [&](size_t r0, size_t r1) {
+            MeshSampler sample(net->mesh); // its walk is its own
+            for (size_t r = r0; r < r1; ++r) {
+                const int f = int(r / n);
+                const uint32_t y = uint32_t(r % n);
+                sample.reset(); // each row the same, however rows are split between threads
+                for (uint32_t x = 0; x < n; ++x) {
+                    const sde::float3 d = g.direction(f, float(x), float(y));
+                    heights[g.index(f, int(x), int(y))] += sample(d * (1.0f / sde::length(d)), change);
+                }
+            }
+        });
+        bake.landscape = std::move(net);
+        timer.lap(time.blend_ms);
+    }
+
+    erodeGrid(g, 6, int(n), int(n), cell, params, nullptr, heights, bake, timer);
     for (size_t i = 0; i < cells; ++i)
         heights[i] -= before[i];
     bake.offsets = std::move(heights);
-    lap(time.finish_ms);
-    time.total_ms = std::chrono::duration<float, std::milli>(mark - began).count();
+    timer.lap(time.finish_ms);
+    time.total_ms = std::chrono::duration<float, std::milli>(timer.mark - timer.began).count();
+    return bake;
+}
+
+PlanetBake erodeTile(const mf_planet_erosion_params& params, uint32_t size, float cell, std::vector<float>& heights)
+{
+    const TileGrid g{int(size), int(size)};
+    PlanetBake bake;
+    Timer timer;
+    // The outer ring: fixed, and where water leaves, as at a map's edge.
+    std::vector<uint32_t> outlets;
+    for (uint32_t y = 0; y < size; ++y)
+        for (uint32_t x = 0; x < size; ++x)
+            if (!g.writable(0, int(x), int(y)))
+                outlets.push_back(y * size + x);
+    erodeGrid(g, 1, int(size), int(size), cell, params, &outlets, heights, bake, timer);
+    timer.lap(bake.timing.finish_ms);
+    bake.timing.total_ms = std::chrono::duration<float, std::milli>(timer.mark - timer.began).count();
     return bake;
 }
 

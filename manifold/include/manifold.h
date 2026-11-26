@@ -660,6 +660,22 @@ MF_API mf_result mf_get_planet_erosion(const mf_context* ctx, mf_planet_erosion_
  * (or the one it was cloned from). */
 MF_API mf_result mf_get_planet_erosion_timing(const mf_context* ctx, mf_planet_erosion_timing* out_timing);
 
+/* mf_erode_planet's passes on a square tile, for working on erosion with
+ * quick turnaround: size x size heights (row-major, metres) cell_size
+ * metres apart, eroded in place by the same routing, outlet cuts, stream
+ * power, droplets, slumping, smoothing and river beds. The tile's outer
+ * ring is held fixed and is where water leaves it, as at a map's edge
+ * (with standing water, the sea too). params.resolution and
+ * params.landscape are ignored; droplets.droplets counts the whole tile.
+ * The out arrays (size^2 each) and out_timing may be null:
+ * out_water_levels and out_water_kinds as mf_planet_erosion_view's,
+ * out_drainage square metres through each cell. Fails with
+ * MF_ERROR_INVALID_ARGUMENT for a tile under 3x3, non-finite heights or
+ * parameters out of range. */
+MF_API mf_result mf_erode_tile(const mf_planet_erosion_params* params, uint32_t size, float cell_size,
+                               float* heights, float* out_water_levels, uint8_t* out_water_kinds,
+                               float* out_drainage, mf_planet_erosion_timing* out_timing);
+
 /* The planet's coarse drainage network: where water stands and where it
  * flows at the scale of hundreds of metres to kilometres. It doesn't change
  * the planet; mf_erode_planet erodes on one like it (mf_landscape_params)

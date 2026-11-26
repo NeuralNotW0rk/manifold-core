@@ -2283,6 +2283,63 @@ void testDrainage()
     mf_destroy(ctx);
 }
 
+// mf_erode_tile: the planet's passes on a tile whose edge is the outlet.
+// The border stays put, all the water leaves through it, rivers form, and
+// bad input is refused.
+void testErodeTile()
+{
+    const uint32_t n = 96;
+    const size_t cells = size_t(n) * n;
+    // A dome with bumps on it, so water runs off every way.
+    std::vector<float> start(cells);
+    for (uint32_t y = 0; y < n; ++y)
+        for (uint32_t x = 0; x < n; ++x) {
+            const float dx = float(x) - 0.5f * float(n), dy = float(y) - 0.5f * float(n);
+            start[size_t(y) * n + x] = 200.0f - 0.02f * (dx * dx + dy * dy) + 3.0f * std::sin(float(x) * 0.7f)
+                                     * std::cos(float(y) * 0.5f);
+        }
+    mf_planet_erosion_params p;
+    mf_default_planet_erosion_params(&p);
+    p.droplets.droplets = uint32_t(cells);
+    p.standing_water = 0;
+    p.river_area = 20000.0f;
+    const float cell = 8.0f;
+    std::vector<float> h = start, levels(cells), drained(cells);
+    std::vector<uint8_t> kinds(cells);
+    mf_planet_erosion_timing t{};
+    EXPECT(mf_erode_tile(&p, n, cell, h.data(), levels.data(), kinds.data(), drained.data(), &t) == MF_OK);
+    bool border = true;
+    double leaving = 0.0;
+    int rivers = 0;
+    float moved = 0.0f;
+    for (uint32_t y = 0; y < n; ++y)
+        for (uint32_t x = 0; x < n; ++x) {
+            const size_t i = size_t(y) * n + x;
+            const bool edge = x == 0 || y == 0 || x == n - 1 || y == n - 1;
+            if (edge) {
+                border = border && h[i] == start[i];
+                leaving += drained[i];
+            }
+            rivers += kinds[i] == MF_WATER_RIVER;
+            moved = std::max(moved, std::fabs(h[i] - start[i]));
+        }
+    EXPECT(border);
+    // Every cell's area drains to some edge cell, and edge cells drain
+    // nowhere further: their drainage adds up to the tile.
+    EXPECT(std::fabs(leaving / (double(cells) * cell * cell) - 1.0) < 1e-3);
+    EXPECT(rivers > 0 && moved > 0.1f);
+    EXPECT(t.total_ms > 0.0f && t.droplet_ms > 0.0f);
+
+    std::vector<float> bad = start;
+    EXPECT(mf_erode_tile(&p, 2, cell, bad.data(), nullptr, nullptr, nullptr, nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    EXPECT(mf_erode_tile(&p, n, 0.0f, bad.data(), nullptr, nullptr, nullptr, nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    bad[5] = NAN;
+    EXPECT(mf_erode_tile(&p, n, cell, bad.data(), nullptr, nullptr, nullptr, nullptr) == MF_ERROR_INVALID_ARGUMENT);
+    mf_planet_erosion_params wrong = p;
+    wrong.passes = 0;
+    EXPECT(mf_erode_tile(&wrong, n, cell, h.data(), nullptr, nullptr, nullptr, nullptr) == MF_ERROR_INVALID_ARGUMENT);
+}
+
 // The landscape stage of mf_erode_planet: the network wears down (no
 // uplift, so ground mostly falls), its lakes drain as outlets are cut, and
 // what it changed reaches the texels. Without standing water the bake has
@@ -2695,6 +2752,7 @@ int main(int argc, char** argv)
     testThermal();
     testDrainage();
     testLandscape();
+    testErodeTile();
     testPlanetErosion();
     mf_destroy(ctx);
 

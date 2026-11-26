@@ -1898,6 +1898,39 @@ mf_result mf_drainage_get(const mf_drainage* drainage, mf_drainage_view* out_vie
     return MF_OK;
 }
 
+mf_result mf_erode_tile(const mf_planet_erosion_params* params, uint32_t size, float cell_size, float* heights,
+                        float* out_water_levels, uint8_t* out_water_kinds, float* out_drainage,
+                        mf_planet_erosion_timing* out_timing)
+{
+    if (!params || !heights || size < 3 || size > 8192 || !(cell_size > 0.0f) || !isFinite(cell_size))
+        return MF_ERROR_INVALID_ARGUMENT;
+    mf_planet_erosion_params p = *params;
+    p.resolution = 2;            // ignored, but checked
+    p.landscape.duration = 0.0f; // ignored
+    if (!manifold::isValid(p, 1.0f))
+        return MF_ERROR_INVALID_ARGUMENT;
+    const size_t cells = size_t(size) * size;
+    for (size_t i = 0; i < cells; ++i)
+        if (!isFinite(heights[i]))
+            return MF_ERROR_INVALID_ARGUMENT;
+    try {
+        std::vector<float> h(heights, heights + cells);
+        const manifold::PlanetBake bake = manifold::erodeTile(p, size, cell_size, h);
+        std::copy(h.begin(), h.end(), heights);
+        if (out_water_levels)
+            std::copy(bake.water.begin(), bake.water.end(), out_water_levels);
+        if (out_water_kinds)
+            std::copy(bake.kinds.begin(), bake.kinds.end(), out_water_kinds);
+        if (out_drainage)
+            std::copy(bake.drainage.begin(), bake.drainage.end(), out_drainage);
+        if (out_timing)
+            *out_timing = bake.timing;
+    } catch (const std::bad_alloc&) {
+        return MF_ERROR_OUT_OF_MEMORY;
+    }
+    return MF_OK;
+}
+
 mf_result mf_get_planet_erosion_timing(const mf_context* ctx, mf_planet_erosion_timing* out_timing)
 {
     if (!ctx || !out_timing)

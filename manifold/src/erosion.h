@@ -27,6 +27,12 @@ struct PlanetBake {
 // has. params must be valid (mf_erode_planet checks).
 PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosion_params& params);
 
+// The same passes on a size x size tile of heights cell metres apart,
+// eroded in place: its outer ring is fixed and is where water leaves.
+// Fills the bake's water, kinds, drainage, drainsTo and timing (offsets
+// stay empty). params must be valid; resolution and landscape are ignored.
+PlanetBake erodeTile(const mf_planet_erosion_params& params, uint32_t size, float cell, std::vector<float>& heights);
+
 // radius: the planet's, for the landscape stage's spacing.
 bool isValid(const mf_planet_erosion_params& p, float radius);
 

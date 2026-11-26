@@ -46,8 +46,9 @@ std::vector<uint32_t> stackOrder(const std::vector<uint32_t>& down);
 // Floods heights inwards from its outlets, lowest first, so each node
 // learns the lowest level water can drain away from it at.
 //
-// Outlets: with standing water, every node under sea_level (the sea), or
-// the lowest node if none is; without, the lowest node.
+// Outlets: with standing water, every node under sea_level (the sea); and
+// any listed in outlets, where water leaves at the ground's own height (a
+// map's edge, a gap in the surface). With none of either, the lowest node.
 //
 // With standing water, closed basins hold lakes up to the lowest point of
 // their rims; lake nodes drain along the flood towards that rim, and dry
@@ -62,7 +63,8 @@ std::vector<uint32_t> stackOrder(const std::vector<uint32_t>& down);
 // be reachable from them. neighbours(c, f) calls f(nb, 1 / metres to nb)
 // for each neighbour of c (repeats and c itself are skipped).
 template <class Neighbours>
-Routing route(const std::vector<float>& heights, float seaLevel, bool standing, Neighbours&& neighbours)
+Routing route(const std::vector<float>& heights, float seaLevel, bool standing, Neighbours&& neighbours,
+              const std::vector<uint32_t>* outlets = nullptr)
 {
     const size_t count = heights.size();
     Routing w;
@@ -87,7 +89,19 @@ Routing route(const std::vector<float>& heights, float seaLevel, bool standing, 
                 w.level[i] = seaLevel;
                 pit.push_back(uint32_t(i));
             }
-    if (pit.empty()) {
+    // Listed outlets are dry ground the flood starts from, taken lowest
+    // first like any other, so water leaves by the lowest it can reach.
+    bool seeded = !pit.empty();
+    if (outlets)
+        for (uint32_t o : *outlets) {
+            if (closed[o])
+                continue;
+            closed[o] = 1;
+            w.level[o] = heights[o];
+            open.push({heights[o], o});
+            seeded = true;
+        }
+    if (!seeded) {
         const size_t lowest = size_t(std::min_element(heights.begin(), heights.end()) - heights.begin());
         closed[lowest] = 1;
         w.level[lowest] = heights[lowest];
