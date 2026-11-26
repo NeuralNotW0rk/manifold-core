@@ -27,7 +27,7 @@
 extern "C" {
 #endif
 
-#define MF_API_VERSION 14u
+#define MF_API_VERSION 15u
 
 typedef struct mf_context mf_context;
 
@@ -542,7 +542,7 @@ MF_API void mf_default_landscape_params(mf_landscape_params* out_params);
 /* Baked planet erosion. The planet's noise is sampled on a cube-sphere (see
  * sdeCubeFace in manifold/shared/sde_terrain.h for the faces), eroded by
  * droplets and slumping that cross face edges, and the change kept as
- * metres added to the height, bilinear between texels. Every query (eval,
+ * metres added to the height, blended between texels by a cubic B-spline. Every query (eval,
  * raycast, meshing, mf_planet_heights) and the shared GPU code then see the
  * eroded planet. It's static: mf_set_planet_params drops it.
  *
@@ -593,6 +593,13 @@ typedef struct mf_planet_erosion_params {
      * on purpose (outlets, stream power, river beds) aren't blurred. 0
      * keeps it as baked. */
     uint32_t smoothing; /* 0..16 */
+    /* 1: erode the noise without its octaves finer than two texels, which
+     * the texels can't hold, and leave them on top of the eroded ground
+     * untouched (otherwise erosion cancelling them leaves a pattern a texel
+     * across). water_levels and the water mask are then the eroded
+     * band-limited ground's, so the finest detail can stand a little over
+     * or under them. 0: erode the noise as sampled at each texel. */
+    uint32_t band_limit;
 } mf_planet_erosion_params;
 
 /* What a texel of the planet's water mask holds. */
@@ -622,6 +629,10 @@ typedef struct mf_planet_erosion_view {
     const uint8_t* water_kinds;
     const float* drainage;
     const uint32_t* drains_to;
+    /* Laid out as offsets: the cubic B-spline coefficients the shared
+     * code reads (SDE_PLANET_EROSION_LOAD in sde_terrain.h), so a host
+     * uploads these, not offsets. The spline passes through every offset. */
+    const float* spline;
 } mf_planet_erosion_view;
 
 /* Where the last mf_erode_planet's time went, in milliseconds. */
@@ -640,8 +651,8 @@ typedef struct mf_planet_erosion_timing {
 /* resolution 1024 (about 7.7 m texels on the default planet), 4 passes, one
  * droplet per texel, sea level 40 m, outlets cut up to 8 m, stream power
  * 1, rivers from 0.25 km^2 drained and 0.3 m deep there, standing water
- * on, mf_default_landscape_params, one smoothing pass, the default droplet
- * and thermal params otherwise. */
+ * on, mf_default_landscape_params, one smoothing pass, band-limited, the
+ * default droplet and thermal params otherwise. */
 MF_API void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params);
 /* Replaces any erosion with a new bake. Single-threaded and deterministic;
  * the defaults take about half a minute. */

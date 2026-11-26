@@ -202,6 +202,10 @@ public:
     // and slumping change each pass, so no texel-wide bumps line up on the grid.
     void set_erosion_smoothing(int passes);
     int get_erosion_smoothing() const { return erosion_smoothing_; }
+    // mf_planet_erosion_params.band_limit: erode without the noise's octaves
+    // finer than two texels, leaving them on top untouched.
+    void set_erosion_band_limit(bool on);
+    bool get_erosion_band_limit() const { return erosion_band_limit_; }
     void set_erosion_standing_water(bool on);
     bool get_erosion_standing_water() const { return erosion_standing_water_; }
     // The landscape stage (mf_landscape_params): years it runs (0 skips
@@ -314,6 +318,7 @@ private:
     float erosion_river_area_ = 250000.0f;
     float erosion_river_depth_ = 0.3f;
     bool erosion_standing_water_ = true;
+    bool erosion_band_limit_ = true;
     int erosion_smoothing_ = 1;
     mf_landscape_params erosion_landscape_{}; // set from mf_default_landscape_params
     godot::Dictionary landscape_;             // planet_landscape()

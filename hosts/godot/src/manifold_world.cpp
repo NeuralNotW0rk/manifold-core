@@ -942,6 +942,7 @@ void ManifoldWorld::schedule_erosion(bool full_only)
     job->params.river_depth = erosion_river_depth_;
     job->params.standing_water = erosion_standing_water_ ? 1u : 0u;
     job->params.smoothing = uint32_t(erosion_smoothing_);
+    job->params.band_limit = erosion_band_limit_ ? 1u : 0u;
     job->params.landscape = erosion_landscape_;
     erosion_job_ = std::move(job);
     erosion_task_ = godot::WorkerThreadPool::get_singleton()->add_task(
@@ -1045,7 +1046,7 @@ void ManifoldWorld::upload_erosion(const WaterDrawing& water)
         return;
     }
     const int n = int(view.resolution);
-    erosion_texture_ = face_texture(view.offsets, n);
+    erosion_texture_ = face_texture(view.spline, n); // what the shared code reads
     const size_t texels = size_t(6) * size_t(n) * size_t(n);
     const bool drawn = water.levels.size() == texels && water.flow.size() == texels * 4;
     water_texture_ = drawn ? face_texture(water.levels.data(), n) : godot::Ref<godot::Texture2DArray>();
@@ -1090,6 +1091,13 @@ void ManifoldWorld::set_erosion_river_depth(float metres)
 void ManifoldWorld::set_erosion_smoothing(int passes)
 {
     erosion_smoothing_ = std::clamp(passes, 0, 16);
+    if (erosion_)
+        schedule_erosion();
+}
+
+void ManifoldWorld::set_erosion_band_limit(bool on)
+{
+    erosion_band_limit_ = on;
     if (erosion_)
         schedule_erosion();
 }
@@ -1387,6 +1395,8 @@ void ManifoldWorld::_bind_methods()
                  "set_erosion_river_depth", "get_erosion_river_depth");
     ClassDB::bind_method(D_METHOD("set_erosion_smoothing", "passes"), &ManifoldWorld::set_erosion_smoothing);
     ClassDB::bind_method(D_METHOD("get_erosion_smoothing"), &ManifoldWorld::get_erosion_smoothing);
+    ClassDB::bind_method(D_METHOD("set_erosion_band_limit", "on"), &ManifoldWorld::set_erosion_band_limit);
+    ClassDB::bind_method(D_METHOD("get_erosion_band_limit"), &ManifoldWorld::get_erosion_band_limit);
     ClassDB::bind_method(D_METHOD("set_erosion_standing_water", "on"), &ManifoldWorld::set_erosion_standing_water);
     ClassDB::bind_method(D_METHOD("get_erosion_standing_water"), &ManifoldWorld::get_erosion_standing_water);
     ClassDB::bind_method(D_METHOD("set_erosion_landscape_years", "years"), &ManifoldWorld::set_erosion_landscape_years);
@@ -1399,6 +1409,8 @@ void ManifoldWorld::_bind_methods()
     ClassDB::bind_method(D_METHOD("get_erosion_diffusivity"), &ManifoldWorld::get_erosion_diffusivity);
     ADD_PROPERTY(PropertyInfo(Variant::INT, "erosion_smoothing", godot::PROPERTY_HINT_RANGE, "0,16,1"),
                  "set_erosion_smoothing", "get_erosion_smoothing");
+    ADD_PROPERTY(PropertyInfo(Variant::BOOL, "erosion_band_limit"), "set_erosion_band_limit",
+                 "get_erosion_band_limit");
     ADD_PROPERTY(PropertyInfo(Variant::BOOL, "erosion_standing_water"), "set_erosion_standing_water",
                  "get_erosion_standing_water");
     ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "erosion_landscape_years", godot::PROPERTY_HINT_RANGE,

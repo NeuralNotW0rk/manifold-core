@@ -36,4 +36,10 @@ PlanetBake erodeTile(const mf_planet_erosion_params& params, uint32_t size, floa
 // radius: the planet's, for the landscape stage's spacing.
 bool isValid(const mf_planet_erosion_params& p, float radius);
 
+// The cubic B-spline coefficients sdePlanetErosion reads for 6 faces of
+// n x n offsets, so the spline passes through each offset: the inverse of
+// the spline's (1 4 1) / 6 weights along rows then columns, with the faces'
+// edges mirrored as sdePlanetErosion mirrors them.
+std::vector<float> splineCoefficients(const std::vector<float>& offsets, uint32_t n);
+
 } // namespace manifold

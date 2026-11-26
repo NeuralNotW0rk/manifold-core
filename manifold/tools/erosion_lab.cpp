@@ -34,6 +34,11 @@
 //         bilinear, as the GPU does now; 1 a cubic B-spline (smooth, no
 //         creases at cell edges, a little softer).
 // --set applies to every run; --vary makes one run per value, in order.
+//
+// --stages instead makes a row per process, each alone on the tile (the
+// others off), then all of them together as set: droplets, slumping,
+// stream power, standing water (the sea and lakes, with outlets cut),
+// river beds.
 #include "manifold.h"
 #include "png.h"
 
@@ -45,6 +50,7 @@
 #include <cstring>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -170,9 +176,14 @@ int main(int argc, char** argv)
     LabSettings labSet;
     std::string varyName;
     std::vector<float> varyValues;
+    bool stages = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
+        if (a == "--stages") {
+            stages = true;
+            continue;
+        }
         const char* v = i + 1 < argc ? argv[i + 1] : nullptr;
         if (!v) {
             std::fprintf(stderr, "missing value for %s\n", a.c_str());
@@ -218,8 +229,28 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "--size must be at least 8, and --zoom between 4 and --size\n");
         return 2;
     }
-    if (varyName.empty())
-        varyValues = {0.0f}; // one run, as set
+    struct RunSpec {
+        std::string label;
+        std::vector<std::pair<std::string, float>> settings;
+        bool alone; // every process off first
+    };
+    std::vector<RunSpec> specs;
+    if (stages) {
+        specs = {{"droplets alone", {{"droplets", 1.0f}}, true},
+                 {"slumping alone", {{"thermal", float(base.thermal.iterations)}}, true},
+                 {"stream power alone", {{"stream", base.stream_power}}, true},
+                 {"standing water alone", {{"standing", 1.0f}, {"incision", base.outlet_incision}}, true},
+                 {"river beds alone", {{"river-depth", base.river_depth}}, true},
+                 {"all together", {}, false}};
+    } else if (varyName.empty()) {
+        specs = {{"as set", {}, false}};
+    } else {
+        for (float value : varyValues) {
+            char buf[64];
+            std::snprintf(buf, sizeof buf, "%s=%g", varyName.c_str(), value);
+            specs.push_back({buf, {{varyName, value}}, false});
+        }
+    }
 
     mf_context* ctx = nullptr;
     if (mf_create(&pp, &ctx) != MF_OK) {
@@ -279,16 +310,17 @@ int main(int argc, char** argv)
 
     std::vector<Run> runs;
     runs.push_back({"bare", false, bare, bare, {}, {}, {}, {}});
-    for (float value : varyValues) {
+    for (const RunSpec& spec : specs) {
         mf_planet_erosion_params p = base;
         LabSettings run = labSet;
-        std::string label = "as set";
-        if (!varyName.empty()) {
-            setParam(p, run, varyName, value);
-            char buf[64];
-            std::snprintf(buf, sizeof buf, "%s=%g", varyName.c_str(), value);
-            label = buf;
-        }
+        const std::string& label = spec.label;
+        if (spec.alone)
+            for (const auto& [name, value] : std::vector<std::pair<std::string, float>>{
+                     {"droplets", 0.0f}, {"thermal", 0.0f}, {"stream", 0.0f}, {"standing", 0.0f},
+                     {"incision", 0.0f}, {"river-depth", 0.0f}, {"smoothing", 0.0f}})
+                setParam(p, run, name, value);
+        for (const auto& [name, value] : spec.settings)
+            setParam(p, run, name, value);
         p.droplets.droplets = uint32_t(std::lround(double(run.dropletsPerCell) * double(cells)));
         const std::vector<float>& input = run.band != 0.0f ? coarse : bare;
         Run r{label, run.draw != 0.0f, input, input, std::vector<float>(cells), std::vector<uint8_t>(cells), std::vector<float>(cells), {}};

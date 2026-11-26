@@ -178,15 +178,35 @@ SDE_FN float sdeCubeTexel(float s, uint n)
 }
 
 // Optional baked planet erosion (mf_erode_planet): metres added to the
-// noise's height, bilinear between texel centres and held flat over the half
-// texel at each face's edge. Hosts that want it define, before including
-// this file:
+// noise's height, blended between texels by a uniform cubic B-spline over
+// the 4 x 4 texels around (mirrored at each face's edge). Bilinear blending
+// would kink the slope at every texel edge, which light shows as lines on
+// the texel grid; the B-spline's slope and curvature are continuous. What
+// it reads are the spline's coefficients (mf_planet_erosion_view.spline),
+// prefiltered so it passes through every texel's offset exactly. Hosts that
+// want it define, before including this file:
 //   SDE_PLANET_EROSION                        turns it on
 //   SDE_PLANET_EROSION_FIELDS                 optional extra SdePlanet members
 //   SDE_PLANET_EROSION_SIZE(planet)           texels per face edge as uint, 0 for none
-//   SDE_PLANET_EROSION_LOAD(planet, f, x, y)  offset at face f (uint), texel x, y (int)
-// with the data mf_get_planet_erosion gives.
+//   SDE_PLANET_EROSION_LOAD(planet, f, x, y)  coefficient at face f (uint), texel x, y (int)
+// with the data mf_get_planet_erosion gives (its spline).
 #ifdef SDE_PLANET_EROSION
+// Texel index i mirrored into [0, top] (the prefilter's boundary).
+SDE_FN int sdeErosionIndex(int i, int top)
+{
+    return i < 0 ? -i : (i > top ? 2 * top - i : i);
+}
+
+// One row of the B-spline: texels ix - 1 .. ix + 2 of row y, weighted.
+SDE_FN float sdeErosionRow(SdePlanet planet, uint face, int ix, int y, int top, float w0, float w1, float w2,
+                           float w3)
+{
+    return w0 * SDE_PLANET_EROSION_LOAD(planet, face, sdeErosionIndex(ix - 1, top), y)
+         + w1 * SDE_PLANET_EROSION_LOAD(planet, face, sdeErosionIndex(ix, top), y)
+         + w2 * SDE_PLANET_EROSION_LOAD(planet, face, sdeErosionIndex(ix + 1, top), y)
+         + w3 * SDE_PLANET_EROSION_LOAD(planet, face, sdeErosionIndex(ix + 2, top), y);
+}
+
 SDE_FN float sdePlanetErosion(SdePlanet planet, float3 dir)
 {
     uint n = SDE_PLANET_EROSION_SIZE(planet);
@@ -197,16 +217,30 @@ SDE_FN float sdePlanetErosion(SdePlanet planet, float3 dir)
     float last = float(n - 1u);
     float x = clamp(sdeCubeTexel(c.y, n), 0.0f, last);
     float y = clamp(sdeCubeTexel(c.z, n), 0.0f, last);
-    float fx = min(floor(x), last - 1.0f);
-    float fy = min(floor(y), last - 1.0f);
+    float fx = floor(x);
+    float fy = floor(y);
     int ix = int(fx);
     int iy = int(fy);
+    int top = int(n) - 1;
+    // Uniform cubic B-spline weights for the texels at -1, 0, +1 and +2.
     float u = x - fx;
+    float su = 1.0f - u;
+    float u3 = u * u * u;
+    float x0 = su * su * su * (1.0f / 6.0f);
+    float x1 = (3.0f * u3 - 6.0f * u * u + 4.0f) * (1.0f / 6.0f);
+    float x2 = (-3.0f * u3 + 3.0f * u * u + 3.0f * u + 1.0f) * (1.0f / 6.0f);
+    float x3 = u3 * (1.0f / 6.0f);
     float v = y - fy;
-    float a = lerp(SDE_PLANET_EROSION_LOAD(planet, face, ix, iy), SDE_PLANET_EROSION_LOAD(planet, face, ix + 1, iy), u);
-    float b = lerp(SDE_PLANET_EROSION_LOAD(planet, face, ix, iy + 1),
-                   SDE_PLANET_EROSION_LOAD(planet, face, ix + 1, iy + 1), u);
-    return lerp(a, b, v);
+    float sv = 1.0f - v;
+    float v3 = v * v * v;
+    float y0 = sv * sv * sv * (1.0f / 6.0f);
+    float y1 = (3.0f * v3 - 6.0f * v * v + 4.0f) * (1.0f / 6.0f);
+    float y2 = (-3.0f * v3 + 3.0f * v * v + 3.0f * v + 1.0f) * (1.0f / 6.0f);
+    float y3 = v3 * (1.0f / 6.0f);
+    return y0 * sdeErosionRow(planet, face, ix, sdeErosionIndex(iy - 1, top), top, x0, x1, x2, x3)
+         + y1 * sdeErosionRow(planet, face, ix, sdeErosionIndex(iy, top), top, x0, x1, x2, x3)
+         + y2 * sdeErosionRow(planet, face, ix, sdeErosionIndex(iy + 1, top), top, x0, x1, x2, x3)
+         + y3 * sdeErosionRow(planet, face, ix, sdeErosionIndex(iy + 2, top), top, x0, x1, x2, x3);
 }
 #endif
 

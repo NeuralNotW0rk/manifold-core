@@ -2460,6 +2460,9 @@ void testPlanetErosion()
     ep.resolution = 64;
     ep.droplets.droplets = 6 * 64 * 64;
     ep.landscape.duration = 0.0f; // the cube's passes alone; testLandscape has the rest
+    // The water is checked against the ground as drawn, which band-limiting
+    // leaves the finest detail on (testBandLimit has it).
+    ep.band_limit = 0;
 
     // Directions to compare before and after.
     Rng rng;
@@ -2599,9 +2602,10 @@ void testPlanetErosion()
         // difference from the mean of its four neighbours) where droplets
         // and slumping work: no channels, which aren't smoothed, and a
         // talus low enough for slumping to act on 122 m texels.
-        auto roughness = [&](uint32_t smoothing) {
+        auto roughness = [&](uint32_t smoothing, uint32_t band) {
             mf_planet_erosion_params s = ep;
             s.smoothing = smoothing;
+            s.band_limit = band;
             s.standing_water = 0;
             s.stream_power = 0.0f;
             s.river_depth = 0.0f;
@@ -2619,9 +2623,33 @@ void testPlanetErosion()
                     }
             return sum;
         };
-        const double rough = roughness(0), smooth = roughness(1);
-        std::printf("planet erosion: texel roughness %.0f unsmoothed, %.0f with a smoothing pass\n", rough, smooth);
+        const double rough = roughness(0, 0), smooth = roughness(1, 0), banded = roughness(1, 1);
+        std::printf("planet erosion: texel roughness %.0f unsmoothed, %.0f with a smoothing pass, %.0f band-limited\n",
+                    rough, smooth, banded);
         EXPECT(smooth < 0.7 * rough);
+        // Band-limited, erosion doesn't cancel detail finer than the texels,
+        // so there's less roughness a texel across left over.
+        EXPECT(banded < smooth);
+
+        // The B-spline passes through every offset: at texel centres the
+        // ground is the noise plus the offset (clamped to the shell).
+        std::vector<float> offsets(texels), bareGround(texels), splined(texels);
+        Rng r2;
+        for (float& o : offsets)
+            o = (r2.next() - 0.5f) * 40.0f;
+        mf_clear_planet_erosion(uncut);
+        EXPECT(mf_planet_heights(uncut, texelDirs.data(), uint32_t(texels), bareGround.data()) == MF_OK);
+        EXPECT(mf_set_planet_erosion(uncut, ep.resolution, offsets.data()) == MF_OK);
+        EXPECT(mf_planet_heights(uncut, texelDirs.data(), uint32_t(texels), splined.data()) == MF_OK);
+        mf_planet_params up;
+        mf_get_planet_params(uncut, &up);
+        float worst = 0.0f;
+        for (size_t i = 0; i < texels; ++i)
+            worst = std::max(worst, std::fabs(splined[i] - std::clamp(bareGround[i] + offsets[i], 0.0f, up.amplitude)));
+        EXPECT(worst < 1e-3f);
+        mf_planet_erosion_view spv;
+        mf_get_planet_erosion(uncut, &spv);
+        EXPECT(spv.offsets && spv.spline && spv.offsets[7] == offsets[7] && spv.spline[7] != offsets[7]);
         mf_planet_erosion_params tooMany = ep;
         tooMany.smoothing = 17;
         EXPECT(mf_erode_planet(uncut, &tooMany) == MF_ERROR_INVALID_ARGUMENT);

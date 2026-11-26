@@ -91,6 +91,7 @@ struct mf_drainage {
 struct mf_context {
     manifold::sde::SdePlanet planet; // points into erosion
     std::vector<float> erosion;      // mf_erode_planet's offsets; empty for none
+    std::vector<float> erosionSpline; // their B-spline coefficients, which planet points at
     std::vector<float> water;        // its water levels; empty for none
     std::vector<uint8_t> waterKinds; // mf_erode_planet's mask, drainage and drains-to; empty for none
     std::vector<float> drainage;
@@ -1298,7 +1299,8 @@ mf_result mf_clone(const mf_context* ctx, mf_context** out_ctx)
     try {
         *out_ctx = new mf_context(*ctx);
         // The copy's planet still points at ctx's erosion.
-        (*out_ctx)->planet.erosion = (*out_ctx)->erosion.empty() ? nullptr : (*out_ctx)->erosion.data();
+        (*out_ctx)->planet.erosion =
+            (*out_ctx)->erosionSpline.empty() ? nullptr : (*out_ctx)->erosionSpline.data();
     } catch (const std::bad_alloc&) {
         return MF_ERROR_OUT_OF_MEMORY;
     }
@@ -1324,6 +1326,7 @@ mf_result mf_set_planet_params(mf_context* ctx, const mf_planet_params* params)
         return MF_ERROR_INVALID_ARGUMENT;
     ctx->planet = toSde(*params);
     ctx->erosion = {};
+    ctx->erosionSpline = {};
     ctx->water = {};
     ctx->waterKinds = {};
     ctx->drainage = {};
@@ -1731,6 +1734,7 @@ void mf_default_planet_erosion_params(mf_planet_erosion_params* out_params)
     out_params->standing_water = 1u;
     mf_default_landscape_params(&out_params->landscape);
     out_params->smoothing = 1u;
+    out_params->band_limit = 1u;
 }
 
 mf_result mf_erode_planet(mf_context* ctx, const mf_planet_erosion_params* params)
@@ -1742,6 +1746,7 @@ mf_result mf_erode_planet(mf_context* ctx, const mf_planet_erosion_params* param
         ctx->landscape = bake.landscape ? std::make_shared<const mf_drainage>(*bake.landscape) : nullptr;
         ctx->timing = bake.timing;
         ctx->erosion = std::move(bake.offsets);
+        ctx->erosionSpline = manifold::splineCoefficients(ctx->erosion, params->resolution);
         ctx->water = std::move(bake.water);
         ctx->waterKinds = std::move(bake.kinds);
         ctx->drainage = std::move(bake.drainage);
@@ -1749,7 +1754,7 @@ mf_result mf_erode_planet(mf_context* ctx, const mf_planet_erosion_params* param
     } catch (const std::bad_alloc&) {
         return MF_ERROR_OUT_OF_MEMORY;
     }
-    ctx->planet.erosion = ctx->erosion.data();
+    ctx->planet.erosion = ctx->erosionSpline.data();
     ctx->planet.erosionSize = params->resolution;
     return MF_OK;
 }
@@ -1759,6 +1764,7 @@ void mf_clear_planet_erosion(mf_context* ctx)
     if (!ctx)
         return;
     ctx->erosion = {};
+    ctx->erosionSpline = {};
     ctx->water = {};
     ctx->waterKinds = {};
     ctx->drainage = {};
@@ -1778,6 +1784,7 @@ mf_result mf_set_planet_erosion(mf_context* ctx, uint32_t resolution, const floa
             return MF_ERROR_INVALID_ARGUMENT;
     try {
         ctx->erosion.assign(offsets, offsets + count);
+        ctx->erosionSpline = manifold::splineCoefficients(ctx->erosion, resolution);
     } catch (const std::bad_alloc&) {
         return MF_ERROR_OUT_OF_MEMORY;
     }
@@ -1786,7 +1793,7 @@ mf_result mf_set_planet_erosion(mf_context* ctx, uint32_t resolution, const floa
     ctx->drainage = {};
     ctx->drainsTo = {};
     ctx->landscape.reset();
-    ctx->planet.erosion = ctx->erosion.data();
+    ctx->planet.erosion = ctx->erosionSpline.data();
     ctx->planet.erosionSize = resolution;
     return MF_OK;
 }
@@ -1820,11 +1827,12 @@ mf_result mf_get_planet_erosion(const mf_context* ctx, mf_planet_erosion_view* o
     if (!ctx || !out_view)
         return MF_ERROR_INVALID_ARGUMENT;
     out_view->resolution = ctx->planet.erosionSize;
-    out_view->offsets = ctx->planet.erosion;
+    out_view->offsets = ctx->erosion.empty() ? nullptr : ctx->erosion.data();
     out_view->water_levels = ctx->water.empty() ? nullptr : ctx->water.data();
     out_view->water_kinds = ctx->waterKinds.empty() ? nullptr : ctx->waterKinds.data();
     out_view->drainage = ctx->drainage.empty() ? nullptr : ctx->drainage.data();
     out_view->drains_to = ctx->drainsTo.empty() ? nullptr : ctx->drainsTo.data();
+    out_view->spline = ctx->erosionSpline.empty() ? nullptr : ctx->erosionSpline.data();
     return MF_OK;
 }
 

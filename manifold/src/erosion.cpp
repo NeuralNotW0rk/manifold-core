@@ -681,6 +681,7 @@ bool isValid(const mf_planet_erosion_params& p, float radius)
         && isFinite(p.sea_level) && p.outlet_incision >= 0.0f && isFinite(p.outlet_incision)
         && p.stream_power >= 0.0f && isFinite(p.stream_power) && p.river_area > 0.0f && isFinite(p.river_area)
         && p.river_depth >= 0.0f && isFinite(p.river_depth) && p.standing_water <= 1u && p.smoothing <= 16u
+        && p.band_limit <= 1u
         && isValid(p.landscape, radius);
 }
 
@@ -854,6 +855,16 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
     PlanetBake bake;
     mf_planet_erosion_timing& time = bake.timing;
     Timer timer;
+    // A quarter of the circumference per face edge; texels near the face
+    // corners are smaller, but under 1.5x.
+    const float cell = planet.radius * 1.57079633f / float(n);
+    // The ground erosion works on. Band-limited, without the octaves finer
+    // than two texels: erosion flattening detail the texels can't hold
+    // would store the change that cancels it only at their centres, and
+    // leave a pattern a texel across between them. Drawn, the noise is
+    // exact and the change is added to it, so that detail rides on top of
+    // the eroded ground, untouched.
+    const float finest = params.band_limit ? 0.5f / cell : 3.0e38f;
     std::vector<float> before(cells);
     parallelRanges(size_t(6) * n, [&](size_t r0, size_t r1) {
         for (size_t r = r0; r < r1; ++r) {
@@ -861,14 +872,10 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
             const uint32_t y = uint32_t(r % n);
             for (uint32_t x = 0; x < n; ++x) {
                 const sde::float3 d = g.direction(f, float(x), float(y));
-                before[g.index(f, int(x), int(y))] = sde::sdePlanetHeight(bare, d * (1.0f / sde::length(d)));
+                before[g.index(f, int(x), int(y))] = sde::sdePlanetShape(bare, d * (1.0f / sde::length(d)), finest);
             }
         }
     });
-
-    // A quarter of the circumference per face edge; texels near the face
-    // corners are smaller, but under 1.5x.
-    const float cell = planet.radius * 1.57079633f / float(n);
     std::vector<float> heights = before;
     const bool standing = params.standing_water != 0;
     timer.lap(time.sample_ms);
@@ -906,6 +913,54 @@ PlanetBake bakePlanetErosion(const sde::SdePlanet& planet, const mf_planet_erosi
     timer.lap(time.finish_ms);
     time.total_ms = std::chrono::duration<float, std::milli>(timer.mark - timer.began).count();
     return bake;
+}
+
+std::vector<float> splineCoefficients(const std::vector<float>& offsets, uint32_t n)
+{
+    // Unser's recursive filter (Unser, Aldroubi and Eden 1991): a causal
+    // then an anticausal pass with pole z, gain 6, on mirrored ends.
+    const double z = std::sqrt(3.0) - 2.0;
+    std::vector<float> c(offsets.size());
+    auto line = [&](double* v, uint32_t len) {
+        for (uint32_t k = 0; k < len; ++k)
+            v[k] *= 6.0;
+        if (len == 1)
+            return;
+        // Causal start: the mirrored sum, cut where z^k is negligible.
+        double sum = v[0], zk = z;
+        for (uint32_t k = 1; k < len && k < 40; ++k, zk *= z)
+            sum += zk * v[k];
+        v[0] = sum;
+        for (uint32_t k = 1; k < len; ++k)
+            v[k] += z * v[k - 1];
+        v[len - 1] = (z / (z * z - 1.0)) * (v[len - 1] + z * v[len - 2]);
+        for (uint32_t k = len - 1; k-- > 0;)
+            v[k] = z * (v[k + 1] - v[k]);
+    };
+    const size_t face = size_t(n) * n;
+    parallelRanges(size_t(6) * n, [&](size_t r0, size_t r1) {
+        std::vector<double> v(n);
+        for (size_t r = r0; r < r1; ++r) { // rows
+            const float* in = offsets.data() + r * n;
+            for (uint32_t x = 0; x < n; ++x)
+                v[x] = in[x];
+            line(v.data(), n);
+            for (uint32_t x = 0; x < n; ++x)
+                c[r * n + x] = float(v[x]);
+        }
+    });
+    parallelRanges(size_t(6) * n, [&](size_t r0, size_t r1) {
+        std::vector<double> v(n);
+        for (size_t r = r0; r < r1; ++r) { // columns: face r / n, column r % n
+            float* base = c.data() + (r / n) * face + r % n;
+            for (uint32_t y = 0; y < n; ++y)
+                v[y] = base[size_t(y) * n];
+            line(v.data(), n);
+            for (uint32_t y = 0; y < n; ++y)
+                base[size_t(y) * n] = float(v[y]);
+        }
+    });
+    return c;
 }
 
 PlanetBake erodeTile(const mf_planet_erosion_params& params, uint32_t size, float cell, std::vector<float>& heights)
